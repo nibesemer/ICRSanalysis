@@ -1,0 +1,1413 @@
+---
+title: "ICRS"
+output: html_document
+date: "2026-07-02"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+knitr::opts_knit$set(root.dir = "/Users/nicole.besemer/Documents/R/ICRS_analysis") 
+```
+
+```{r}
+library(ggplot2)
+library(dplyr)
+library(tidyverse)
+library(car)
+library(lme4)
+library(emmeans)
+library(multcomp)
+library(ggpubr)
+library(svglite)
+library(readxl)
+library(RColorBrewer)
+library(scales)
+
+display.brewer.all()
+show_col(brewer.pal(5, "Pastel1"))
+brewer.pal(5, "YlOrRd")
+```
+
+
+
+########################################################################################################################################################
+            ###################################                    Net Carbonate Production                     ######################################
+########################################################################################################################################################
+
+```{r}
+## ------------------------------------------------------------
+## 1) LOAD YOUR DATA  <-- REPLACE THIS SECTION WITH YOUR REAL DATA
+## ------------------------------------------------------------
+ 
+USE_DEMO_DATA <- TRUE  # set to FALSE once you plug in your own data below
+ 
+if (USE_DEMO_DATA) {
+ 
+  set.seed(42)
+  dates <- seq(as.Date("2025-01-01"), as.Date("2026-12-31"), by = "day")
+  n <- length(dates)
+  doy <- as.numeric(format(dates, "%j"))
+ 
+  # crude seasonal temperature curve + noise, just for demonstration
+  temp <- 27 + 4.5 * sin(2 * pi * (doy - 40) / 365.25) + rnorm(n, 0, 0.4)
+ 
+  mmm        <- 30.0   # example Maximum Monthly Mean for the site
+  bleach_thr <- mmm + 1
+ 
+  # crude DHW: accumulate HotSpot (temp - mmm, when positive) over a 12-week
+  # rolling window, in °C-weeks (this mimics — but does not replace — NOAA's
+  # actual DHW algorithm; use your program's own DHW values in real use)
+  hotspot <- pmax(temp - mmm, 0)
+  win <- 84  # 12 weeks in days
+  dhw <- sapply(seq_len(n), function(i) {
+    lo <- max(1, i - win + 1)
+    sum(hotspot[lo:i]) / 7
+  })
+ 
+  daily <- data.frame(date = dates, temp = temp, dhw = dhw)
+ 
+  # optional monthly climatology (demo only)
+  climatology <- 27 + 4.5 * sin(2 * pi * ((1:12) * 30 - 40) / 365.25)
+  plot_climatology <- TRUE
+ 
+} else {
+ 
+  ## --- EXAMPLE of what your real import might look like ---
+  ## daily <- read.csv("my_insitu_temp_dhw.csv", stringsAsFactors = FALSE)
+  ## daily$date <- as.Date(daily$date)
+  ## daily <- daily[order(daily$date), c("date", "temp", "dhw")]
+  ##
+  ## mmm        <- 30.0          # your site's Max Monthly Mean
+  ## bleach_thr <- mmm + 1
+  ##
+  ## climatology <- c(...)       # optional, length 12 (Jan..Dec)
+  ## plot_climatology <- TRUE    # or FALSE if you skip this
+ 
+  stop("Set USE_DEMO_DATA <- TRUE to test the script, or fill in your own data here.")
+}
+ 
+
+## ------------------------------------------------------------
+## 2) CLASSIFY DAILY BLEACHING ALERT LEVEL (for the bottom color strip)
+## ------------------------------------------------------------
+## Standard NOAA Coral Reef Watch categories:
+##   No Stress        : temp <= mmm
+##   Bleaching Watch   : temp >  mmm
+##   Bleaching Warning : temp >= bleach_thr  &  dhw <  4
+##   Alert Level 1     : dhw >= 4  &  dhw < 8
+##   Alert Level 2     : dhw >= 8
+ 
+classify_alert <- function(temp, dhw, mmm, bleach_thr) {
+  out <- rep("No Stress", length(temp))
+  out[temp >  mmm]                          <- "Bleaching Watch"
+  out[temp >= bleach_thr & dhw < 4]         <- "Bleaching Warning"
+  out[dhw >= 4 & dhw < 8]                   <- "Alert Level 1"
+  out[dhw >= 8]                             <- "Alert Level 2"
+  factor(out, levels = c("No Stress", "Bleaching Watch", "Bleaching Warning",
+                          "Alert Level 1", "Alert Level 2"))
+}
+ 
+daily$alert <- classify_alert(daily$temp, daily$dhw, mmm, bleach_thr)
+ 
+alert_colors <- c(
+  "No Stress"         = "#AFEEEE",  # pale cyan
+  "Bleaching Watch"   = "#FFFF00",  # yellow
+  "Bleaching Warning" = "#FFA500",  # orange
+  "Alert Level 1"     = "#FF0000",  # red
+  "Alert Level 2"     = "#8B0000"   # dark red / maroon
+)
+ 
+## ------------------------------------------------------------
+## 3) PLOT
+## ------------------------------------------------------------
+ 
+plot_reef_stress <- function(daily, mmm, bleach_thr,
+                              climatology = NULL,
+                              plot_climatology = TRUE,
+                              site_name = "Site Name",
+                              temp_ylim = c(15, 35),
+                              dhw_ylim  = c(0, 25),
+                              out_file = NULL) {
+ 
+  if (!is.null(out_file)) {
+    png(out_file, width = 1500, height = 780, res = 150)
+    on.exit(dev.off(), add = TRUE)
+  }
+ 
+  x <- daily$date
+  xr <- range(x)
+ 
+  # layout: tall main panel on top, thin color-strip panel on bottom,
+  # sharing the same x-axis scale
+  layout(matrix(1:2, nrow = 2), heights = c(4, 1.3))   # was c(5, 1)
+ 
+  ## ---- PANEL 1: temperature + DHW ----
+  par(mar = c(1, 5, 3, 5))    # small bottom margin instead of 0
+ 
+  plot(x, daily$temp, type = "n", xlim = xr, ylim = temp_ylim,
+       xaxt = "n", yaxt = "n", xlab = "", ylab = "",
+       main = paste0(site_name), bty = "n")
+ 
+  # horizontal reference gridlines (every 5 deg) to mimic the NOAA look
+  grid_temps <- pretty(temp_ylim, n = 5)
+  abline(h = grid_temps, col = "grey85", lty = 1)
+ 
+  # left axis (temperature)
+  axis(2, at = grid_temps, las = 1, col.axis = "red3", col = "black")
+  mtext("Temperature (\u00B0C)", side = 2, line = 3.2, col = "red3")
+ 
+  # right axis (DHW) — draw a fresh plot region on top, same x range
+  par(new = TRUE)
+  plot(x, daily$dhw, type = "n", xlim = xr, ylim = dhw_ylim,
+       xaxt = "n", yaxt = "n", xlab = "", ylab = "", bty = "n")
+  axis(4, las = 1, col.axis = "orange3", col = "black")
+  mtext("Degree Heating Weeks (\u00B0C-week)", side = 4, line = 3.2, col = "orange3")
+ 
+  # DHW as a filled area (orange), using the DHW axis scale
+  polygon(c(x, rev(x)), c(daily$dhw, rep(0, length(x))),
+          col = adjustcolor("orange", alpha.f = 0.5), border = NA)
+ 
+  # dashed horizontal reference lines for 4 and 8 DHW (on DHW scale)
+  abline(h = c(4, 8), col = "orangered", lty = 2)
+ 
+  # back to temperature scale to draw temp line + threshold lines
+  par(new = TRUE)
+  plot(x, daily$temp, type = "l", xlim = xr, ylim = temp_ylim,
+       xaxt = "n", yaxt = "n", xlab = "", ylab = "", bty = "n",
+       col = "darkblue", lwd = 1.5)
+ 
+  # bleaching threshold (solid black) & max monthly mean (dashed black)
+  abline(h = bleach_thr, col = "black", lty = 1, lwd = 1)
+  abline(h = mmm,        col = "black", lty = 2, lwd = 1)
+ 
+  # optional monthly climatology markers ("+"), placed at mid-month
+  if (plot_climatology && !is.null(climatology)) {
+    yrs <- unique(format(x, "%Y"))
+    for (yr in yrs) {
+      mid_month_dates <- as.Date(paste(yr, 1:12, 15, sep = "-"))
+      keep <- mid_month_dates >= xr[1] & mid_month_dates <= xr[2]
+      points(mid_month_dates[keep], climatology[keep], pch = 3, col = "cyan3",
+             cex = 0.9, lwd = 1.5)
+    }
+  }
+ 
+  legend("top", horiz = TRUE, bty = "n", cex = 0.75, xpd = NA, inset = c(0, -0.08),
+         legend = c("Bleaching Threshold", "Max Monthly Mean", "Monthly Climatology", "4, 8 DHWs"),
+         col    = c("black", "black", "cyan3", "orangered"),
+         lty    = c(1, 2, NA, 2),
+         pch    = c(NA, NA, 3, NA),
+         lwd    = c(1, 1, 1.5, 1))
+ 
+  ## ---- PANEL 2: bottom color strip (alert levels) ----
+  par(mar = c(3.5, 5, 0.5, 5))  # a bit more bottom room for axis labels, small top
+ 
+  plot(x, rep(1, length(x)), type = "n", xlim = xr, ylim = c(0, 1),
+       xaxt = "n", yaxt = "n", xlab = "", ylab = "", bty = "n")
+ 
+  day_w <- as.numeric(diff(x[1:2]))  # bar width ~ 1 day
+  rect(x - day_w/2, 0, x + day_w/2, 1,
+       col = alert_colors[as.character(daily$alert)], border = NA)
+ 
+  # month tick marks + labels
+  month_starts <- seq(as.Date(format(xr[1], "%Y-%m-01")), xr[2], by = "month")
+  axis(1, at = month_starts, labels = format(month_starts, "%b"),
+       las = 1, cex.axis = 0.7, tick = TRUE)
+ 
+  # year labels underneath
+  year_starts <- seq(as.Date(format(xr[1], "%Y-01-01")), xr[2], by = "year")
+  mtext(format(year_starts, "%Y"), side = 1, line = 2,
+        at = year_starts + 182, cex = 0.8)
+ 
+  legend("bottom", horiz = TRUE, bty = "n", cex = 0.7, xpd = NA, inset = c(0, -0.9),
+         legend = names(alert_colors), fill = alert_colors, border = NA)
+}
+
+
+######plot
+plot_reef_stress <- function(daily, mmm, bleach_thr,
+                              climatology = NULL,
+                              plot_climatology = TRUE,
+                              site_name = "Site Name",
+                              temp_ylim = c(15, 35),
+                              dhw_ylim  = c(0, 20),
+                              out_file = NULL) {
+ 
+  if (!is.null(out_file)) {
+    png(out_file, width = 2200, height = 780, res = 150)
+    on.exit(dev.off(), add = TRUE)
+  }
+ 
+  x <- daily$date
+  xr <- range(x)
+ 
+  # layout: tall main panel on top, thin color-strip panel on bottom,
+  # sharing the same x-axis scale
+   par(oma = c(0, 0, 0, 0))
+   layout(matrix(1:2, nrow = 2), heights = c(4, 1))   # was c(4, 1.5) — strip doesn't need as much room now that it's working
+ 
+  ## ---- PANEL 1: temperature + DHW ----
+ par(mar = c(0, 5, 3, 5))     # bottom margin back to 0
+ 
+plot(x, daily$temp, type = "n", xlim = xr, ylim = temp_ylim,
+     xaxt = "n", yaxt = "n", xlab = "", ylab = "",
+     main = paste0(site_name), bty = "n", xaxs = "i")
+ 
+  # horizontal reference gridlines (every 5 deg) to mimic the NOAA look
+  grid_temps <- pretty(temp_ylim, n = 5)
+  abline(h = grid_temps, col = "grey85", lty = 1)
+ 
+  # left axis (temperature)
+  axis(2, at = grid_temps, las = 1, col.axis = "red3", col = "black")
+  mtext("Temperature (\u00B0C)", side = 2, line = 2.2, col = "red3")
+ 
+  # right axis (DHW) — draw a fresh plot region on top, same x range
+  par(new = TRUE)
+  plot(x, daily$DHW, type = "n", xlim = xr, ylim = dhw_ylim,
+       xaxt = "n", yaxt = "n", xlab = "", ylab = "", bty = "n", xaxs = "i")
+  axis(4, las = 1, col.axis = "orange3", col = "black")
+  mtext("Degree Heating Weeks (\u00B0C-week)", side = 4, line = 2.2, col = "orange3")
+ 
+  # DHW as a filled area (orange), using the DHW axis scale
+  polygon(c(x, rev(x)), c(daily$DHW, rep(0, length(x))),
+          col = adjustcolor("orange", alpha.f = 0.5), border = NA)
+ 
+  # dashed horizontal reference lines for 4 and 8 DHW (on DHW scale)
+  abline(h = c(4, 8), col = "orangered", lty = 2)
+ 
+  # back to temperature scale to draw temp line + threshold lines
+  par(new = TRUE)
+  plot(x, daily$temp, type = "l", xlim = xr, ylim = temp_ylim,
+       xaxt = "n", yaxt = "n", xlab = "", ylab = "", bty = "n", xaxs = "i",
+       col = "darkblue", lwd = 1.5)
+ 
+  # bleaching threshold (solid black) & max monthly mean (dashed black)
+  abline(h = bleach_thr, col = "black", lty = 1, lwd = 1)
+  abline(h = mmm,        col = "black", lty = 2, lwd = 1)
+ 
+  # optional monthly climatology markers ("+"), placed at mid-month
+  if (plot_climatology && !is.null(climatology)) {
+    yrs <- unique(format(x, "%Y"))
+    for (yr in yrs) {
+      mid_month_dates <- as.Date(paste(yr, 1:12, 15, sep = "-"))
+      keep <- mid_month_dates >= xr[1] & mid_month_dates <= xr[2]
+      points(mid_month_dates[keep], climatology[keep], pch = 3, col = "cyan3",
+             cex = 0.9, lwd = 1.5)
+    }
+  }
+ 
+  legend("top", horiz = TRUE, bty = "n", cex = 0.75, xpd = NA, inset = c(0, -0.08),
+         legend = c("Bleaching Threshold", "Max Monthly Mean", "4, 8 DHWs"),
+         col    = c("black", "black", "orangered"),
+         lty    = c(1, 2, 2),
+         lwd    = c(1, 1, 1))
+ 
+  ## ---- PANEL 2: bottom color strip (alert levels) ----
+  par(mar = c(3, 5, 0, 5))     # top margin back to 0
+ 
+  plot(x, rep(1, length(x)), type = "n", xlim = xr, ylim = c(0, 1),
+     xaxt = "n", yaxt = "n", xlab = "", ylab = "", bty = "n",
+     xaxs = "i", yaxs = "i")   # <-- removes the 4% auto-padding  
+
+  day_w <- as.numeric(median(diff(sort(unique(x)))))
+  rect(x - day_w/2, 0, x + day_w/2, 1,
+       col = alert_colors[as.character(daily$alert)], border = NA)
+ 
+  # month tick marks + labels — only if the range is short enough to read
+  date_range_days <- as.numeric(diff(xr))
+
+  if (date_range_days <= 730) {
+    # short range (<= ~2 years): show monthly ticks like the original NOAA plot
+    month_starts <- seq(as.Date(format(xr[1], "%Y-%m-01")), xr[2], by = "month")
+    axis(1, at = month_starts, labels = format(month_starts, "%b"),
+         las = 1, cex.axis = 0.7, tick = TRUE)
+
+    year_starts <- seq(as.Date(format(xr[1], "%Y-01-01")), xr[2], by = "year")
+    mtext(format(year_starts, "%Y"), side = 1, line = 2,
+          at = year_starts + 182, cex = 0.8)
+
+  } else {
+    # long range (multi-year): just show year ticks
+    year_starts <- seq(as.Date(format(xr[1], "%Y-01-01")), xr[2], by = "year")
+    axis(1, at = year_starts, labels = format(year_starts, "%Y"),
+         las = 1, cex.axis = 1.1, tick = TRUE)
+  }
+  
+}
+
+
+
+
+```
+
+
+
+
+
+
+
+```{r} 
+################ data prep ##############
+FGBtempData <- read_excel("STR_EFGB.xlsx") 
+FGBDHW<- read_excel("DHW_FGB.xlsx")
+
+FGBcombined <- FGBDHW %>%
+  left_join(FGBtempData, by = "date")
+
+FGBcombinedC <-FGBcombined %>% dplyr::select(date, SST, SSTA, DHW,temp_day)
+
+
+FGBcombinedC$temp <- ifelse(!is.na(FGBcombinedC$temp_day), FGBcombinedC$temp_day, FGBcombinedC$SST)
+  
+mmm    <- 29.6   # example Maximum Monthly Mean for the site
+  bleach_thr <- mmm + 1  
+  
+###Calculate MMM  
+ FGBcombinedC <- FGBcombinedC %>%
+  mutate(year = year(date),
+         month = month(date))
+
+# Mean SST for each month of each year (e.g., Jan 2015, Jan 2016, ... Jan 2024)
+monthly_means <- FGBcombinedC %>%
+  group_by(year, month) %>%
+  summarise(monthly_mean = mean(temp_day, na.rm = TRUE), .groups = "drop")
+
+# Climatological monthly mean (e.g., average of all Januaries, all Februaries, etc.)
+climatology <- FGBcombinedC %>%
+  mutate(month = as.numeric(format(date, "%m"))) %>%
+  group_by(month) %>%
+  summarize(mean_temp = mean(temp, na.rm = TRUE)) %>%
+  pull(mean_temp)
+
+
+climatology
+
+mmmFGB <- max(climatology$mean_monthly_temp, na.rm = TRUE)
+mmmFGB
+
+  bleach_thr <- mmmFGB + 1
+
+####### add classification
+classify_alert <- function(SST, DHW, mmm, bleach_thr) {
+  out <- rep("No Stress", length(SST))
+  out[SST >  mmmFGB]                          <- "Bleaching Watch"
+  out[SST >= bleach_thr & DHW < 4]         <- "Bleaching Warning"
+  out[DHW >= 4 & DHW < 8]                   <- "Alert Level 1"
+  out[DHW >= 8]                             <- "Alert Level 2"
+  factor(out, levels = c("No Stress", "Bleaching Watch", "Bleaching Warning",
+                          "Alert Level 1", "Alert Level 2"))
+}
+ 
+FGBcombinedC$alert <- classify_alert(FGBcombinedC$SST, FGBcombinedC$DHW, mmm, bleach_thr)
+
+
+########### DRTO data prep
+
+DRTOtempData <- read_excel("STR_DRTO.xlsx") 
+DRTODHW<- read_excel("DHW_DRTO.xlsx")
+
+DRTOcombined <- DRTODHW %>%
+  left_join(DRTOtempData, by = "date")
+
+DRTOcombinedC <-DRTOcombined %>% dplyr::select(date, SST, SSTA, DHW,temp_day)
+
+
+DRTOcombinedC$temp <- ifelse(!is.na(DRTOcombinedC$temp_day), DRTOcombinedC$temp_day, DRTOcombinedC$SST)
+
+
+mmm    <- 29.5798   # example Maximum Monthly Mean for the site
+  bleach_thr <- mmm + 1
+  
+  
+###Calculate MMM  
+ DRTOcombinedC <- DRTOcombinedC %>%
+  mutate(year = year(date),
+         month = month(date))
+
+# Mean SST for each month of each year (e.g., Jan 2015, Jan 2016, ... Jan 2024)
+monthly_means <- DRTOcombinedC %>%
+  group_by(year, month) %>%
+  summarise(monthly_mean = mean(temp_day, na.rm = TRUE), .groups = "drop")
+
+# Climatological monthly mean (e.g., average of all Januaries, all Februaries, etc.)
+climatology <- DRTOcombinedC %>%
+  mutate(month = as.numeric(format(date, "%m"))) %>%
+  group_by(month) %>%
+  summarize(mean_temp = mean(temp, na.rm = TRUE)) %>%
+  pull(mean_temp)
+
+climatology
+
+mmmDRTO <- max(climatology$mean_monthly_temp, na.rm = TRUE)
+mmmDRTO
+
+  bleach_thr <- mmmDRTO + 1
+
+####### add classification
+classify_alert <- function(SST, DHW, mmm, bleach_thr) {
+  out <- rep("No Stress", length(SST))
+  out[SST >  mmm]                          <- "Bleaching Watch"
+  out[SST >= bleach_thr & DHW < 4]         <- "Bleaching Warning"
+  out[DHW >= 4 & DHW < 8]                   <- "Alert Level 1"
+  out[DHW >= 8]                             <- "Alert Level 2"
+  factor(out, levels = c("No Stress", "Bleaching Watch", "Bleaching Warning",
+                          "Alert Level 1", "Alert Level 2"))
+}
+ 
+DRTOcombinedC$alert <- classify_alert(DRTOcombinedC$SST, DRTOcombinedC$DHW, mmm, bleach_thr)
+DRTOcombinedC$date <- as.Date(DRTOcombinedC$date)
+daily$date <- as.Date(daily$date)
+
+# Build a master daily date sequence spanning the full range of your data
+all_dates <- seq(min(DRTOcombinedC$date), max(DRTOcombinedC$date), by = "day")
+
+daily <- data.frame(date = all_dates)
+
+# Merge your existing columns onto the full date sequence (missing -> NA)
+daily <- merge(daily, DRTOcombinedC, by = "date", all.x = TRUE)
+
+write.csv(DRTOcombinedC, "my_data.csv", row.names = FALSE)
+
+
+######### Cheeca data prep
+
+CheecatempData <- read_excel("STR_Cheeca.xlsx") 
+CheecaDHW<- read_excel("DHW_Cheeca.xlsx")
+
+Cheecacombined <- CheecaDHW %>%
+  left_join(CheecatempData, by = "date")
+
+CheecacombinedC <-Cheecacombined %>% dplyr::select(date, SST, SSTA, DHW,temp_day)
+
+
+CheecacombinedC$temp <- ifelse(!is.na(CheecacombinedC$temp_day), CheecacombinedC$temp_day, CheecacombinedC$SST)
+
+
+mmm    <- 29.6521   # example Maximum Monthly Mean for the site
+  bleach_thr <- mmm + 1
+  
+  
+###Calculate MMM  
+ CheecacombinedC <- CheecacombinedC %>%
+  mutate(year = year(date),
+         month = month(date))
+
+# Mean SST for each month of each year (e.g., Jan 2015, Jan 2016, ... Jan 2024)
+monthly_means <- CheecacombinedC %>%
+  group_by(year, month) %>%
+  summarise(monthly_mean = mean(temp_day, na.rm = TRUE), .groups = "drop")
+
+# Climatological monthly mean (e.g., average of all Januaries, all Februaries, etc.)
+climatology <- CheecacombinedC %>%
+  mutate(month = as.numeric(format(date, "%m"))) %>%
+  group_by(month) %>%
+  summarize(mean_temp = mean(temp, na.rm = TRUE)) %>%
+  pull(mean_temp)
+
+climatology
+
+
+####### add classification
+classify_alert <- function(SST, DHW, mmm, bleach_thr) {
+  out <- rep("No Stress", length(SST))
+  out[SST >  mmm]                          <- "Bleaching Watch"
+  out[SST >= bleach_thr & DHW < 4]         <- "Bleaching Warning"
+  out[DHW >= 4 & DHW < 8]                   <- "Alert Level 1"
+  out[DHW >= 8]                             <- "Alert Level 2"
+  factor(out, levels = c("No Stress", "Bleaching Watch", "Bleaching Warning",
+                          "Alert Level 1", "Alert Level 2"))
+}
+ 
+CheecacombinedC$alert <- classify_alert(CheecacombinedC$SST, CheecacombinedC$DHW, mmm, bleach_thr)
+CheecacombinedC$date <- as.Date(CheecacombinedC$date)
+
+
+
+
+```
+
+
+```{r}
+
+
+##### plot both temps ########
+
+plot_reef_stress <- function(daily, mmm, bleach_thr,
+                              climatology = NULL,
+                              plot_climatology = TRUE,
+                              site_name = "Site Name",
+                              temp_ylim = c(15, 35),
+                              dhw_ylim  = c(0, 25),
+                              out_file = NULL) {
+
+  if (!is.null(out_file)) {
+    png(out_file, width = 2000, height = 780, res = 150)
+    on.exit(dev.off(), add = TRUE)
+  }
+
+  # make sure date is Date class
+  daily$date <- as.Date(daily$date)
+
+  x  <- daily$date
+  xr <- range(x)
+
+  # SST used ONLY where temp_day is missing (the "gap-fill" line)
+  sst_gapfill <- ifelse(is.na(daily$temp_day),
+                         daily$SST, NA)
+
+  layout(matrix(1:2, nrow = 2), heights = c(4, 1.3))
+
+  ## ---- PANEL 1: temperature + DHW ----
+  par(mar = c(0, 5, 3, 5))
+
+  plot(x, daily$temp_day, type = "n", xlim = xr, ylim = temp_ylim,
+       xaxt = "n", yaxt = "n", xlab = "", ylab = "",
+       main = paste0(site_name), bty = "n")
+
+  grid_temps <- pretty(temp_ylim, n = 5)
+  abline(h = grid_temps, col = "grey85", lty = 1)
+
+  axis(2, at = grid_temps, las = 1, col.axis = "red3", col = "black")
+  mtext("Temperature (\u00B0C)", side = 2, line = 3.2, col = "red3")
+
+  # right axis (DHW)
+  par(new = TRUE)
+  plot(x, daily$DHW, type = "n", xlim = xr, ylim = dhw_ylim,
+       xaxt = "n", yaxt = "n", xlab = "", ylab = "", bty = "n")
+  axis(4, las = 1, col.axis = "orange3", col = "black")
+  mtext("Degree Heating Weeks (\u00B0C-week)", side = 4, line = 3.2, col = "orange3")
+
+  polygon(c(x, rev(x)), c(daily$DHW, rep(0, length(x))),
+          col = adjustcolor("orange", alpha.f = 0.5), border = NA)
+
+  abline(h = c(4, 8), col = "orangered", lty = 2)
+
+  # --- SST gap-fill line: thin, only visible where temp_day is NA ---
+  par(new = TRUE)
+  plot(x, sst_gapfill, type = "l", xlim = xr, ylim = temp_ylim,
+       xaxt = "n", yaxt = "n", xlab = "", ylab = "", bty = "n",
+       col = "steelblue", lwd = 1.5)
+
+  # --- temp_day line: bold, prominent, drawn on top ---
+  par(new = TRUE)
+  plot(x, daily$temp_day, type = "l", xlim = xr, ylim = temp_ylim,
+       xaxt = "n", yaxt = "n", xlab = "", ylab = "", bty = "n",
+       col = "darkblue", lwd = 2)
+
+  # bleaching threshold (solid black) & max monthly mean (dashed black)
+  abline(h = bleach_thr, col = "black", lty = 1, lwd = 1)
+  abline(h = mmm,        col = "black", lty = 2, lwd = 1)
+
+  if (plot_climatology && !is.null(climatology)) {
+    yrs <- unique(format(x, "%Y"))
+    for (yr in yrs) {
+      mid_month_dates <- as.Date(paste(yr, 1:12, 15, sep = "-"))
+      keep <- mid_month_dates >= xr[1] & mid_month_dates <= xr[2]
+      points(mid_month_dates[keep], climatology[keep], pch = 3, col = "cyan3",
+             cex = 0.9, lwd = 1.5)
+    }
+  }
+
+legend("top", horiz = TRUE, bty = "n", cex = 0.75, xpd = NA, inset = c(0, -0.08),
+       legend = c("Bottom Temp", "SST", "Bleaching Threshold",
+                  "Max Monthly Mean", "4, 8 DHWs"),
+       col    = c("darkblue", "steelblue", "black", "black", "orangered"),
+       lty    = c(1, 1, 1, 2, 2),
+       lwd    = c(2, 1.5, 1, 1, 1),
+       seg.len = 1.2,
+       x.intersp = 0.6,
+       text.width = NA)
+
+  ## ---- PANEL 2: bottom color strip (alert levels) ----
+  par(mar = c(3, 5, 0, 5))
+
+  plot(x, rep(1, length(x)), type = "n", xlim = xr, ylim = c(0, 1),
+       xaxt = "n", yaxt = "n", xlab = "", ylab = "", bty = "n")
+
+  day_w <- as.numeric(diff(x[1:2]))
+  rect(x - day_w/2, 0, x + day_w/2, 1,
+       col = alert_colors[as.character(daily$alert)], border = NA)
+
+  # month tick marks + labels — only if the range is short enough to read
+  date_range_days <- as.numeric(diff(xr))
+
+  if (date_range_days <= 730) {
+    # short range (<= ~2 years): show monthly ticks like the original NOAA plot
+    month_starts <- seq(as.Date(format(xr[1], "%Y-%m-01")), xr[2], by = "month")
+    axis(1, at = month_starts, labels = format(month_starts, "%b"),
+         las = 1, cex.axis = 0.7, tick = TRUE)
+
+    year_starts <- seq(as.Date(format(xr[1], "%Y-01-01")), xr[2], by = "year")
+    mtext(format(year_starts, "%Y"), side = 1, line = 2,
+          at = year_starts + 182, cex = 0.8)
+
+  } else {
+    # long range (multi-year): just show year ticks
+    year_starts <- seq(as.Date(format(xr[1], "%Y-01-01")), xr[2], by = "year")
+    axis(1, at = year_starts, labels = format(year_starts, "%Y"),
+         las = 1, cex.axis = 1.1, tick = TRUE)
+  }
+}
+ 
+## ------------------------------------------------------------
+## 4) RUN IT
+## ------------------------------------------------------------
+ 
+plot_reef_stress(
+  daily             = DRTOcombinedC,
+  mmm               = mmm,
+  bleach_thr        = bleach_thr,
+  climatology       = NULL, 
+  plot_climatology  = if (exists("plot_climatology")) plot_climatology else FALSE,
+  site_name         = "Dry Tortugas National Park",
+  out_file          = "DRTOtemp2.png" # <-- writes a real 1500x780 PNG
+)
+
+
+
+
+
+
+```
+
+
+
+
+
+
+Combined Plots
+
+```{r}
+##############################      Figures         ##################################
+CBData <- read_excel("CBdata.xlsx") 
+CBDataPFStats<- read_excel("CBdataPFstats.xlsx")
+
+
+#### NCP, GCP, GCE BOXPLOTS focused on 2023
+
+CBData$Reef <- factor(CBData$Reef, levels = c("Cheeca", "Bird Key Reef", "EFGB"))
+CBData$surveyYear <- as.factor(CBData$surveyYear)
+CBData$transectID <- as.factor(CBData$transectID)
+analysis_type_colors <- c("#F09656", "#56B3EF", "#00b159" )
+
+#NCP
+ncpBox  <- CBData%>%
+  #filter(surveyYear>2020)%>%
+  #mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = NCP, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = analysis_type_colors) +
+  labs(x = "Survey Year", y = "Net Carbonate Production", fill = "Reef")+
+  #scale_y_continuous(limits = c(-2, 12), breaks = seq(-2, 12, 2), expand = c(0, 0))+
+  theme_classic()
+ncpBox
+ggsave("ncpBoxplotAllYears.png", plot = ncpBox, width = 8, height = 6, units = "in", dpi = 300)
+
+#GCP
+gcpBox <- CBData%>%
+  filter(surveyYear>2020)%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = GCP, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = analysis_type_colors) +
+  labs(x = "Survey Year", y = "Gross Carbonate Production", fill = "Reef")+
+  scale_y_continuous(limits = c(0, 10), breaks = seq(0, 14, 2), expand = c(0, 0))+
+  theme_classic()
+gcpBox
+ggsave("gcpBoxplot.png", plot = gcpBox, width = 8, height = 6, units = "in", dpi = 300)
+
+#GCE
+gceBox <- CBData%>%
+  filter(surveyYear>2020)%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = GCE, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = analysis_type_colors) +
+  labs(x = "Survey Year", y = "Gross Carbonate Erosion", fill = "Reef")+
+  #scale_y_continuous(limits = c(0.5, 2), breaks = seq(0.5, 2, 0.5), expand = c(0, 0))+
+  theme_classic()
+gceBox
+ggsave("gceBoxplot.png", plot = gceBox, width = 8, height = 6, units = "in", dpi = 300)
+
+
+
+#coral cover
+coralCoverBox <- CBData%>%
+  filter(surveyYear>2020)%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = coralCover, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = analysis_type_colors) +
+  labs(x = "Survey Year", y = "Coral Percent Cover", fill = "Reef")+
+  #scale_y_continuous(limits = c(0.5, 2), breaks = seq(0.5, 2, 0.5), expand = c(0, 0))+
+  theme_classic()
+coralCoverBox
+ggsave("pfishdensityBoxplot.png", plot = gceBox, width = 8, height = 6, units = "in", dpi = 300)
+```
+
+
+Cheeca Rocks Data
+
+```{r}
+
+#### NCP, GCP, GCE BOXPLOTS all years reef specific
+
+analysis_type_colors <- c("#F09656", "#56B3EF")
+
+
+##########Cheeca
+#NCP
+ncpBoxCheeca  <- CBData%>%
+  filter(Reef=="Cheeca")%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = NCP, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = "#F09656") +
+  labs(x = "Survey Year", y = expression("Net Carbonate Production" * "\n" * "[" * kg ~ m^-2 ~ yr^-1 * "]"), fill = "Reef")+
+  #scale_y_continuous(limits = c(-2, 12), breaks = seq(-2, 12, 2), expand = c(0, 0))+
+  theme_classic()
+ncpBoxCheeca
+ggsave("ncpBoxCheeca.png", plot = ncpBoxCheeca, width = 8, height = 6, units = "in", dpi = 300)
+
+#GCP
+gcpBoxCheeca <- CBData%>%
+  filter(Reef=="Cheeca")%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = GCP, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = "#FEB24C") +
+  labs(x = "Survey Year", y = expression("Gross Carbonate Production" * "\n" * "[" * kg ~ m^-2 ~ yr^-1 * "]"), fill = "Reef")+
+  scale_y_continuous(limits = c(0, 10), breaks = seq(0, 14, 2), expand = c(0, 0))+
+  theme_classic()
+gcpBoxCheeca
+ggsave("gcpBoxCheeca.png", plot = gcpBoxCheeca, width = 8, height = 6, units = "in", dpi = 300)
+
+#GCE
+gceBoxCheeca <- CBData%>%
+  filter(Reef=="Cheeca")%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = GCE, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = "#FFEDA0") +
+  labs(x = "Survey Year", y = expression("Gross Carbonate Erosion" * "\n" * "[" * kg ~ m^-2 ~ yr^-1 * "]"), fill = "Reef")+
+  #scale_y_continuous(limits = c(0.5, 2), breaks = seq(0.5, 2, 0.5), expand = c(0, 0))+
+  theme_classic()
+gceBoxCheeca
+ggsave("gceBoxCheeca.png", plot = gceBoxCheeca, width = 8, height = 6, units = "in", dpi = 300)
+
+
+
+#coral cover
+coralCoverBoxCheeca <- CBData%>%
+  filter(Reef=="Cheeca")%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = coralCover, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = analysis_type_colors) +
+  labs(x = "Survey Year", y = "Coral Percent Cover", fill = "Reef")+
+  #scale_y_continuous(limits = c(0.5, 2), breaks = seq(0.5, 2, 0.5), expand = c(0, 0))+
+  theme_classic()
+coralCoverBoxCheeca
+ggsave("coralCoverBoxCheeca.png", plot = coralCoverBoxCheeca, width = 8, height = 6, units = "in", dpi = 300)
+
+microBoxCheeca <- CBData%>%
+  filter(Reef=="Cheeca")%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = microbioerosion, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = "#FFFFB2") +
+  labs(x = "Survey Year", y = "Microbioerosion", fill = "Reef")+
+  #scale_y_continuous(limits = c(0.5, 2), breaks = seq(0.5, 2, 0.5), expand = c(0, 0))+
+  theme_classic()
+microBoxCheeca
+ggsave("microBoxCheeca.png", plot = microBoxCheeca, width = 8, height = 6, units = "in", dpi = 300)
+
+turfcoverBoxCheeca <- CBData%>%
+  filter(Reef=="Cheeca")%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = TurfCover, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = analysis_type_colors) +
+  labs(x = "Survey Year", y = "Turf Cover", fill = "Reef")+
+  #scale_y_continuous(limits = c(0.5, 2), breaks = seq(0.5, 2, 0.5), expand = c(0, 0))+
+  theme_classic()
+turfcoverBoxCheeca
+
+turfmacrocoverBoxCheeca <- CBData%>%
+  filter(Reef=="Cheeca")%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = TurfCover+MacroalgaeCover, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = "#FFEDA0") +
+  labs(x = "Survey Year", y = "Turf + Macroalgae Cover", fill = "Reef")+
+  #scale_y_continuous(limits = c(0.5, 2), breaks = seq(0.5, 2, 0.5), expand = c(0, 0))+
+  theme_classic()
+turfmacrocoverBoxCheeca
+ggsave("turfMacrocoverBoxCheeca.png", plot = turfmacrocoverBoxCheeca, width = 8, height = 6, units = "in", dpi = 300)
+
+micromacroBoxCheeca <- CBData%>%
+  filter(Reef=="Cheeca")%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = (microbioerosion+macrobioerosion), fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = "#FBB4AE") +
+  labs(x = "Survey Year", y = expression("Micro + Macroerosion" * "\n" * "[" * kg ~ m^-2 ~ yr^-1 * "]"), fill = "Reef")+
+  scale_y_continuous(limits = c(0, 4))+
+  theme_classic()
+micromacroBoxCheeca
+ggsave("micromacroBoxCheeca.png", plot = micromacroBoxCheeca, width = 8, height = 6, units = "in", dpi = 300)
+
+
+
+#Parrotfish erosion
+pfisherosionBoxCheeca <- CBDataPFStats%>%
+  filter(Reef=="Cheeca")%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = PF_erosion, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = analysis_type_colors) +
+  labs(x = "Survey Year", y = expression("Parrotfish Erosion" * "\n" * "[" * kg ~ m^-2 ~ yr^-1 * "]"), fill = "Reef")+
+  #scale_y_continuous(limits = c(0.5, 2), breaks = seq(0.5, 2, 0.5), expand = c(0, 0))+
+  theme_classic()
+pfisherosionBoxCheeca
+ggsave("pfisherosionBoxCheeca.png", plot = pfisherosionBoxCheeca, width = 8, height = 6, units = "in", dpi = 300)
+
+#Parrotfish Biomass
+pfishbiomassBoxCheeca <- CBDataPFStats%>%
+  filter(Reef=="Cheeca")%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = PF_biomass, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = "#C7E9B4" ) +
+  labs(x = "Survey Year", y = "Parrotfish biomass", fill = "Reef")+
+  scale_y_continuous(limits = c(0, 650))+
+  theme_classic()
+pfishbiomassBoxCheeca
+ggsave("pfishbiomassBoxCheeca.png", plot = pfishbiomassBoxCheeca, width = 8, height = 6, units = "in", dpi = 300)
+
+#Parrotfish Density
+pfishdensityBoxCheeca <- CBDataPFStats%>%
+  filter(Reef=="Cheeca")%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = PF_Density, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = analysis_type_colors) +
+  labs(x = "Survey Year", y = "Parrotfish density", fill = "Reef")+
+  #scale_y_continuous(limits = c(0.5, 2), breaks = seq(0.5, 2, 0.5), expand = c(0, 0))+
+  theme_classic()
+pfishdensityBoxCheeca
+ggsave("pfishdensityBoxCheeca.png", plot = pfishdensityBoxCheeca, width = 8, height = 6, units = "in", dpi = 300)
+
+
+######stats
+#Linear mixed effect model: NCP square root transformed
+CBDataStatsCheeca <- read_excel("CBdataStatsCheeca.xlsx") 
+
+LMM_NCP_Cheeca<-lmerTest::lmer(NCP ~ as.factor(surveyYear) + (1|transectID), data = CBDataStatsCheeca)#[CBDataStats$Reef=="Cheeca", ])
+LMM_NCP_Cheeca
+summary(LMM_NCP_Cheeca)
+postHocNCP<-emmeans(LMM_NCP_Cheeca, ~ surveyYear)
+cld(postHocNCP)
+
+LMM_GCP_Cheeca<-lmerTest::lmer(GCP ~ as.factor(surveyYear) + (1|transectID), data = CBDataStatsCheeca)#[CBDataStats$Reef=="Cheeca", ])
+LMM_GCP_Cheeca
+summary(LMM_GCP_Cheeca)
+postHocGCP<-emmeans(LMM_GCP_Cheeca, ~ surveyYear)
+cld(postHocGCP)
+
+LMM_GCE_Cheeca<-lmerTest::lmer(GCE ~ as.factor(surveyYear) + (1|transectID), data = CBDataStatsCheeca)#[CBDataStats$Reef=="Cheeca", ])
+LMM_GCE_Cheeca
+summary(LMM_GCE_Cheeca)
+postHocGCE<-emmeans(LMM_GCE_Cheeca, ~ surveyYear)
+cld(postHocGCE)
+
+LMM_coral_Cheeca<-lmerTest::lmer(coralCover ~ as.factor(surveyYear) + (1|transectID), data = CBDataStatsCheeca)#[CBDataStats$Reef=="Cheeca", ])
+LMM_coral_Cheeca
+summary(LMM_coral_Cheeca)
+postHocGCE<-emmeans(LMM_coral_Cheeca, ~ surveyYear)
+cld(postHocGCE)
+
+
+
+#####Transform data
+
+CBDataStatsCheeca$NCP <- as.numeric(CBDataStatsCheeca$NCP)
+CBDataStatsCheeca$GCP <- as.numeric(CBDataStatsCheeca$GCP)
+CBDataStatsCheeca$GCE <- as.numeric(CBDataStatsCheeca$GCE)
+CBDataStatsCheeca$surveyYear <- as.factor(CBDataStatsCheeca$surveyYear)
+CBDataStatsCheeca$transectID <- as.factor(CBDataStatsCheeca$transectID)
+#CBDataStatsCheeca$Reef <- factor(CBDataStatsCheeca$Reef, levels = c("Cheeca", "DRTO"))
+
+CBDataStatsCheeca <- CBDataStatsCheeca %>%
+  mutate(
+    NCPsqrt = sqrt(1.019+NCP),
+    GCPsqrt = sqrt(GCP),
+    GCEsqrt = sqrt(GCE),
+    coralsqrt = sqrt(coralCover)
+  )
+
+######   NCP Square-root transformed
+NCPsqrtqq<-ggqqplot(CBDataStatsCheeca$NCPsqrt)
+NCPsqrtqq #Looks good
+
+GCPsqrtqq<-ggqqplot(CBDataStatsCheeca$GCPsqrt)
+GCPsqrtqq #Looks good
+
+GCEsqrtqq<-ggqqplot(CBDataStatsCheeca$GCEsqrt)
+GCEsqrtqq #Looks good
+
+coralsqrtqq<-ggqqplot(CBDataStatsCheeca$coralsqrt)
+coralsqrtqq #Looks good
+
+
+shapiro.test(CBDataStatsCheeca$NCPsqrt) #p = 0.005
+shapiro.test(CBDataStatsCheeca$GCPsqrt) #p = 0.003
+shapiro.test(CBDataStatsCheeca$GCEsqrt) #p = 0.0000001
+shapiro.test(CBDataStatsCheeca$coralsqrt) #p = 0.01
+
+LMM_CheecaSqrt <- lmerTest::lmer(NCPsqrt ~ surveyYear + (1|transectID),
+                       data = CBDataStatsCheeca)
+summary(LMM_CheecaSqrt)
+Anova(LMM_CheecaSqrt)
+postHocSqrtCheeca <- emmeans(LMM_CheecaSqrt, "surveyYear")
+cld(postHocSqrtCheeca)
+
+
+LMM_CheecaSqrtGCP <- lmerTest::lmer(GCPsqrt ~ surveyYear + (1|transectID),
+                       data = CBDataStatsCheeca)
+summary(LMM_CheecaSqrtGCP)
+postHocSqrtCheecaGCP <- emmeans(LMM_CheecaSqrtGCP, "surveyYear")
+cld(postHocSqrtCheecaGCP)
+
+LMM_CheecaSqrtGCE <- lmerTest::lmer(GCEsqrt ~ surveyYear + (1|transectID),
+                       data = CBDataStatsCheeca)
+LMM_CheecaSqrtGCE
+summary(LMM_CheecaSqrtGCE)
+postHocSqrtCheecaGCE <- emmeans(LMM_CheecaSqrtGCE, "surveyYear")
+cld(postHocSqrtCheecaGCE)
+
+
+LMM_CheecaSqrtcoral <- lmerTest::lmer(coralsqrt ~ surveyYear + (1|transectID),
+                       data = CBDataStatsCheeca)
+LMM_CheecaSqrtcoral
+summary(LMM_CheecaSqrtcoral)
+postHocSqrtCheecacoral <- emmeans(LMM_CheecaSqrtcoral, "surveyYear")
+cld(postHocSqrtCheecacoral)
+
+
+
+
+```
+Dry Tortugas All years
+
+```{r}
+
+#####allll years DRTO
+
+
+#NPC
+ncpBoxDRTO  <- CBData%>%
+  filter(Reef=="Bird Key Reef")%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = NCP, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = "#56B3EF") +
+  labs(x = "Survey Year", y = expression("Net Carbonate Production" * "\n" * "[" * kg ~ m^-2 ~ yr^-1 * "]"), fill = "Reef")+
+  #scale_y_continuous(limits = c(-2, 12), breaks = seq(-2, 12, 2), expand = c(0, 0))+
+  theme_classic()
+ncpBoxDRTO
+ggsave("ncpBoxDRTO.png", plot = ncpBoxDRTO, width = 10, height = 3, units = "in", dpi = 300)
+
+#GCP
+gcpBoxDRTO <- CBData%>%
+  filter(Reef=="Bird Key Reef")%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = GCP, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = "#41B6C4") +
+labs(x = "Survey Year", y = expression("Gross Carbonate Production" * "\n" * "[" * kg ~ m^-2 ~ yr^-1 * "]"), fill = "Reef")+
+  #scale_y_continuous(limits = c(0, 10), breaks = seq(0, 14, 2), expand = c(0, 0))+
+  theme_classic()
+gcpBoxDRTO
+ggsave("gcpBoxplotDRTO.png", plot = gcpBoxDRTO, width = 8, height = 6, units = "in", dpi = 300)
+
+#GCE
+gceBoxDRTO <- CBData%>%
+  filter(Reef=="Bird Key Reef")%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = GCE, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = "#C7E9B4") +
+  labs(x = "Survey Year", y = expression("Gross Carbonate Erosion" * "\n" * "[" * kg ~ m^-2 ~ yr^-1 * "]"), fill = "Reef")+
+  #scale_y_continuous(limits = c(0.5, 2), breaks = seq(0.5, 2, 0.5), expand = c(0, 0))+
+  theme_classic()
+gceBoxDRTO
+ggsave("gceBoxplotDRTO.png", plot = gceBoxDRTO, width = 8, height = 6, units = "in", dpi = 300)
+
+
+
+#coral cover
+coralCoverBoxDRTO <- CBData%>%
+  filter(Reef=="Bird Key Reef")%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = coralCover, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = "#56B3EF") +
+  labs(x = "Survey Year", y = "Coral Percent Cover", fill = "Reef")+
+  #scale_y_continuous(limits = c(0.5, 2), breaks = seq(0.5, 2, 0.5), expand = c(0, 0))+
+  theme_classic()
+coralCoverBoxDRTO
+ggsave("coralCoverBoxDRTO.png", plot = coralCoverBoxDRTO, width = 8, height = 6, units = "in", dpi = 300)
+
+
+
+
+microBoxDRTO <- CBData%>%
+  filter(Reef=="Bird Key Reef")%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = microbioerosion, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = "#FFFFB2") +
+  labs(x = "Survey Year", y = "Microbioerosion", fill = "Reef")+
+  #scale_y_continuous(limits = c(0.5, 2), breaks = seq(0.5, 2, 0.5), expand = c(0, 0))+
+  theme_classic()
+microBoxDRTO
+ggsave("microBoxDRTO.png", plot = microBoxDRTO, width = 8, height = 6, units = "in", dpi = 300)
+
+turfmacrocoverBoxDRTO <- CBData%>%
+  filter(Reef=="Bird Key Reef")%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = TurfCover+MacroalgaeCover, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = "#FFEDA0") +
+  labs(x = "Survey Year", y = "Turf+Macroalgae Cover", fill = "Reef")+
+  #scale_y_continuous(limits = c(0.5, 2), breaks = seq(0.5, 2, 0.5), expand = c(0, 0))+
+  theme_classic()
+turfmacrocoverBoxDRTO
+ggsave("turfmacrocoverBoxDRTO.png", plot = turfmacrocoverBoxDRTO, width = 8, height = 6, units = "in", dpi = 300)
+
+#coral cover
+coralCoverBoxDRTO <- CBData%>%
+  filter(Reef=="Bird Key Reef")%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = coralCover, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = "#56B3EF") +
+  labs(x = "Survey Year", y = "Coral Percent Cover", fill = "Reef")+
+  #scale_y_continuous(limits = c(0.5, 2), breaks = seq(0.5, 2, 0.5), expand = c(0, 0))+
+  theme_classic()
+coralCoverBoxDRTO
+ggsave("coralCoverBoxDRTO.png", plot = coralCoverBoxDRTO, width = 8, height = 6, units = "in", dpi = 300)
+
+
+
+micromacroBoxDRTO <- CBData%>%
+  filter(Reef=="Bird Key Reef")%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = (microbioerosion+macrobioerosion), fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = "#FBB4AE") +
+  labs(x = "Survey Year", y = expression("Micro + Macroerosion" * "\n" * "[" * kg ~ m^-2 ~ yr^-1 * "]"), fill = "Reef")+
+  scale_y_continuous(limits = c(0, 2))+
+  theme_classic()
+micromacroBoxDRTO
+ggsave("micromacroBoxDRTO.png", plot = micromacroBoxDRTO, width = 8, height = 6, units = "in", dpi = 300)
+
+
+
+
+
+#Parrotfish erosion
+pfisherosionBoxDRTO <- CBDataPFStats%>%
+  filter(Reef=="Bird Key Reef")%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = PF_erosion, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = analysis_type_colors) +
+  labs(x = "Survey Year", y = expression("Parrotfish Erosion" * "\n" * "[" * kg ~ m^-2 ~ yr^-1 * "]"), fill = "Reef")+
+  #scale_y_continuous(limits = c(0.5, 2), breaks = seq(0.5, 2, 0.5), expand = c(0, 0))+
+  theme_classic()
+pfisherosionBoxDRTO
+ggsave("pfisherosionBoxplotDRTO.png", plot = pfisherosionBoxDRTO, width = 8, height = 6, units = "in", dpi = 300)
+
+#Parrotfish Biomass
+pfishbiomassBoxCheeca <- CBDataPFStats%>%
+  filter(Reef=="Cheeca")%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = PF_biomass, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = analysis_type_colors) +
+  labs(x = "Survey Year", y = "Parrotfish biomass", fill = "Reef")+
+  #scale_y_continuous(limits = c(0.5, 2), breaks = seq(0.5, 2, 0.5), expand = c(0, 0))+
+  theme_classic()
+pfishbiomassBoxCheeca
+ggsave("pfishbiomassBoxplot.png", plot = gceBox, width = 8, height = 6, units = "in", dpi = 300)
+
+#Parrotfish Density
+pfishdensityBoxDRTO <- CBDataPFStats%>%
+  filter(Reef=="Bird Key Reef")%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = PF_Density, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = analysis_type_colors) +
+  labs(x = "Survey Year", y = "Parrotfish density", fill = "Reef")+
+  #scale_y_continuous(limits = c(0.5, 2), breaks = seq(0.5, 2, 0.5), expand = c(0, 0))+
+  theme_classic()
+pfishdensityBoxDRTO
+ggsave("pfishdensityBoxplot.png", plot = gceBox, width = 8, height = 6, units = "in", dpi = 300)
+
+
+######stats
+#Linear mixed effect model: NCP square root transformed
+CBDataStatsDRTO <- read_excel("CBdataStatsDRTO.xlsx") 
+
+LMM_NCP_DRTO<-lmerTest::lmer(NCP ~ as.factor(surveyYear) + (1|transectID), data = CBDataStatsDRTO)#[CBDataStats$Reef=="Cheeca", ])
+LMM_NCP_DRTO
+summary(LMM_NCP_DRTO)
+postHocNCPdrto<-emmeans(LMM_NCP_DRTO, ~ surveyYear)
+cld(postHocNCPdrto)
+
+LMM_GCP_drto<-lmerTest::lmer(GCP ~ as.factor(surveyYear) + (1|transectID), data = CBDataStatsDRTO)#[CBDataStats$Reef=="Cheeca", ])
+LMM_GCP_drto
+summary(LMM_GCP_Cheeca)
+postHocGCPdrto<-emmeans(LMM_GCP_drto, ~ surveyYear)
+cld(postHocGCPdrto)
+
+LMM_GCE_drto<-lmerTest::lmer(GCE ~ as.factor(surveyYear) + (1|transectID), data = CBDataStatsDRTO)#[CBDataStats$Reef=="Cheeca", ])
+LMM_GCE_drto
+summary(LMM_GCE_drto)
+postHocGCEdrto<-emmeans(LMM_GCE_drto, ~ surveyYear)
+cld(postHocGCEdrto)
+
+LMM_coral_drto<-lmerTest::lmer(coralCover ~ as.factor(surveyYear) + (1|transectID), data = CBDataStatsDRTO)#[CBDataStats$Reef=="Cheeca", ])
+LMM_coral_drto
+summary(LMM_coral_drto)
+postHocGCEdrto<-emmeans(LMM_coral_drto, ~ surveyYear)
+cld(postHocGCEdrto)
+
+
+
+#####Transform data
+
+CBDataStatsDRTO$NCP <- as.numeric(CBDataStatsDRTO$NCP)
+CBDataStatsDRTO$GCP <- as.numeric(CBDataStatsDRTO$GCP)
+CBDataStatsDRTO$GCE <- as.numeric(CBDataStatsDRTO$GCE)
+CBDataStatsDRTO$surveyYear <- as.factor(CBDataStatsDRTO$surveyYear)
+CBDataStatsDRTO$transectID <- as.factor(CBDataStatsDRTO$transectID)
+#CBDataStatsCheeca$Reef <- factor(CBDataStats$Reef, levels = c("Cheeca", "DRTO"))
+
+CBDataStatsDRTO <- CBDataStatsDRTO %>%
+  mutate(
+    NCPsqrt = sqrt(.262+NCP),
+    GCPsqrt = sqrt(GCP),
+    GCEsqrt = sqrt(GCE),
+    coralsqrt = sqrt(coralCover)
+  )
+
+######   NCP Square-root transformed
+NCPsqrtqqDRTO<-ggqqplot(CBDataStatsDRTO$NCPsqrt)
+NCPsqrtqqDRTO #Looks good
+
+GCPsqrtqqDRTO<-ggqqplot(CBDataStatsDRTO$GCPsqrt)
+GCPsqrtqqDRTO #Looks good
+
+GCEsqrtqqDRTO<-ggqqplot(CBDataStatsDRTO$GCEsqrt)
+GCEsqrtqqDRTO #Looks good
+
+coralsqrtqqDRTO<-ggqqplot(CBDataStatsDRTO$coralsqrt)
+coralsqrtqqDRTO #Looks good
+
+
+shapiro.test(CBDataStatsCheeca$NCPsqrt) #p = 0.005
+shapiro.test(CBDataStatsCheeca$GCPsqrt) #p = 0.003
+shapiro.test(CBDataStatsCheeca$GCEsqrt) #p = 0.0000001
+shapiro.test(CBDataStatsCheeca$coralsqrt) #p = 0.01
+
+LMM_DRTOSqrt <- lmerTest::lmer(NCPsqrt ~ surveyYear + (1|transectID),
+                       data = CBDataStatsDRTO)
+summary(LMM_DRTOSqrt)
+postHocSqrtDRTO <- emmeans(LMM_DRTOSqrt, "surveyYear")
+cld(postHocSqrtDRTO)
+
+
+LMM_DRTOSqrtGCP <- lmerTest::lmer(GCPsqrt ~ surveyYear + (1|transectID),
+                       data = CBDataStatsDRTO)
+postHocSqrtdrtoGCP <- emmeans(LMM_DRTOSqrtGCP, "surveyYear")
+cld(postHocSqrtdrtoGCP)
+
+LMM_drtoSqrtGCE <- lmerTest::lmer(GCEsqrt ~ surveyYear + (1|transectID),
+                       data = CBDataStatsDRTO)
+LMM_drtoSqrtGCE
+summary(LMM_drtoSqrtGCE)
+postHocSqrtdrtoGCE <- emmeans(LMM_drtoSqrtGCE, "surveyYear")
+cld(postHocSqrtdrtoGCE)
+
+
+LMM_drtoSqrtcoral <- lmerTest::lmer(coralsqrt ~ surveyYear + (1|transectID),
+                       data = CBDataStatsDRTO)
+LMM_drtoSqrtcoral
+summary(LMM_drtoSqrtcoral)
+postHocSqrtdrtocoral <- emmeans(LMM_drtoSqrtcoral, "surveyYear")
+cld(postHocSqrtdrtocoral)
+
+
+
+
+```
+
+
+```{r, fig.width=8, fig.height=3}
+##### FGB
+
+#NCP
+ncpBoxFGB  <- CBData%>%
+  filter(Reef=="EFGB")%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = NCP, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = "#00b159") +
+  labs(x = "Survey Year", y = expression(atop("Net Carbonate Production", "[" * kg ~ m^-2 ~ yr^-1 * "]")), fill = "Reef")+
+  #scale_y_continuous(limits = c(-2, 12), breaks = seq(-2, 12, 2), expand = c(0, 0))+
+  theme_classic()
+ncpBoxFGB
+ggsave("ncpBoxFGB.png", plot = ncpBoxFGB, width = 8, height = 3, units = "in", dpi = 300)
+
+gcpBoxFGB <- CBData%>%
+  filter(Reef=="EFGB")%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = GCP, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = "#41B6C4") +
+labs(x = "Survey Year", y = expression("Gross Carbonate Production" * "\n" * "[" * kg ~ m^-2 ~ yr^-1 * "]"), fill = "Reef")+
+  #scale_y_continuous(limits = c(0, 10), breaks = seq(0, 14, 2), expand = c(0, 0))+
+  theme_classic()
+gcpBoxFGB
+ggsave("gcpBoxplotDRTO.png", plot = gcpBoxDRTO, width = 8, height = 6, units = "in", dpi = 300)
+
+coralCoverBoxFGB <- CBData%>%
+  filter(Reef=="EFGB")%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
+  ggplot(., aes(x=surveyYear, y = coralCover, fill = Reef))+
+  geom_boxplot()+
+  scale_fill_manual(values = "#56B3EF") +
+  labs(x = "Survey Year", y = "Coral Percent Cover", fill = "Reef")+
+  #scale_y_continuous(limits = c(0.5, 2), breaks = seq(0.5, 2, 0.5), expand = c(0, 0))+
+  theme_classic()
+coralCoverBoxFGB
+ggsave("coralCoverBoxFGB.png", plot = coralCoverBoxFGB, width = 8, height = 6, units = "in", dpi = 300)
+
+
+
+
+
+
+
+
+
+
+```
+
+```{r}
+# Two-panel plot: SST vs benthic temperature over time, plus their difference
+#
+# Assumes FGBcombinedC has:
+#   date      : date/datetime column
+#   SST       : sea surface temperature
+#   temp_day  : benthic temperature (may have missing values)
+
+library(dplyr)
+library(ggplot2)
+library(patchwork)
+
+# --- Prep -------------------------------------------------------------
+df <- FGBcombinedC %>%
+  mutate(date = as.Date(date)) %>%
+  arrange(date) %>%
+  mutate(diff = SST - temp_day)
+
+df <- DRTOcombinedC %>%
+  mutate(date = as.Date(date)) %>%
+  arrange(date) %>%
+  mutate(diff = SST - temp_day)
+
+df <- CheecacombinedC %>%
+  mutate(date = as.Date(date)) %>%
+  arrange(date) %>%
+  mutate(diff = SST - temp_day)
+
+# Identify contiguous stretches where temp_day is missing, to shade them
+missing_flag <- is.na(df$temp_day)
+gap_spans <- list()
+start_date <- NA
+
+for (i in seq_along(missing_flag)) {
+  if (missing_flag[i] && is.na(start_date)) {
+    start_date <- df$date[i]
+  } else if (!missing_flag[i] && !is.na(start_date)) {
+    gap_spans[[length(gap_spans) + 1]] <- c(start_date, df$date[i - 1])
+    start_date <- NA
+  }
+}
+if (!is.na(start_date)) {
+  gap_spans[[length(gap_spans) + 1]] <- c(start_date, df$date[nrow(df)])
+}
+
+gap_df <- if (length(gap_spans) > 0) {
+  do.call(rbind, lapply(gap_spans, function(g) {
+    data.frame(xmin = g[1], xmax = g[2])
+  })) %>%
+    mutate(xmin = as.Date(xmin, origin = "1970-01-01"),
+           xmax = as.Date(xmax, origin = "1970-01-01"))
+} else {
+  data.frame(xmin = as.Date(character()), xmax = as.Date(character()))
+}
+
+# --- Panel 1: overlaid time series -------------------------------------
+p1 <- ggplot(df, aes(x = date)) +
+  { if (nrow(gap_df) > 0)
+      geom_rect(data = gap_df, inherit.aes = FALSE,
+                aes(xmin = xmin, xmax = xmax, ymin = -Inf, ymax = Inf),
+                fill = "grey85", alpha = 0.6) } +
+  geom_line(aes(y = SST, color = "SST"), linewidth = 0.6) +
+  geom_line(aes(y = temp_day, color = "Benthic"), linewidth = 0.6) +
+  scale_color_manual(name = NULL,
+                      values = c("SST" = "#2a78d6", "Benthic" = "#eda100")) +
+  scale_x_date(date_breaks = "1 year", date_labels = "%Y",
+               expand = expansion(mult = c(0.01, 0.01))) +
+  labs(y = "Temperature (\u00b0C)", x = NULL) +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(hjust = 0.5))+
+  theme(legend.position = "top",
+        panel.grid.minor = element_blank(),
+        axis.text.x = element_blank(),   # optional: hide top panel's x labels since p2 shows them
+        axis.ticks.x = element_blank())
+
+# --- Panel 2: difference (SST - benthic), diverging colors --------------
+p2 <- ggplot(df, aes(x = date, y = diff)) +
+  { if (nrow(gap_df) > 0)
+      geom_rect(data = gap_df, inherit.aes = FALSE,
+                aes(xmin = xmin, xmax = xmax, ymin = -Inf, ymax = Inf),
+                fill = "grey85", alpha = 0.6) } +
+  geom_col(aes(fill = diff >= 0), width = 1, na.rm = TRUE) +
+  scale_fill_manual(values = c("TRUE" = "#e34948", "FALSE" = "#2a78d6"), guide = "none") +
+  geom_hline(yintercept = 0, color = "grey40", linewidth = 0.3) +
+   scale_x_date(date_breaks = "1 year", date_labels = "%Y",
+               expand = expansion(mult = c(0.01, 0.01))) +
+  labs(y = "SST \u2212 Benthic (\u00b0C)", x = "Date") +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.minor = element_blank())
+
+# --- Combine and save ----------------------------------------------------
+combined <- (p1 / p2) + plot_layout(heights = c(2, 1)) +
+  plot_annotation(title = "Cheeca Rocks SST vs benthic temperature",
+                   theme = theme(plot.title = element_text(hjust = 0.6)))
+combined <- combined & theme(
+  text = element_text(size = 16),
+  axis.title = element_text(size = 11),
+  axis.text = element_text(size = 12),
+  plot.title = element_text(size = 16, hjust = 0.6)
+)
+combined
+
+ggsave("Cheecasst_vs_benthic.png", combined, width = 12, height = 6, dpi = 300)
+```
+
