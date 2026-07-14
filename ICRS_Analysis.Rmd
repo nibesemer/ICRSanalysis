@@ -1011,11 +1011,15 @@ ncpBoxDRTO  <- CBData%>%
   ggplot(., aes(x=surveyYear, y = NCP, fill = Reef))+
   geom_boxplot()+
   scale_fill_manual(values = "#56B3EF") +
-  labs(x = "Survey Year", y = expression("Net Carbonate Production" * "\n" * "[" * kg ~ m^-2 ~ yr^-1 * "]"), fill = "Reef")+
+  labs(x = "Survey Year", y = expression(atop("Net Carbonate Production", "[" * kg ~ m^-2 ~ yr^-1 * "]")), fill = "Reef")+
   #scale_y_continuous(limits = c(-2, 12), breaks = seq(-2, 12, 2), expand = c(0, 0))+
-  theme_classic()
+  theme_classic(base_size = 25)+
+  theme(legend.position = "none")
 ncpBoxDRTO
-ggsave("ncpBoxDRTO.png", plot = ncpBoxDRTO, width = 10, height = 3, units = "in", dpi = 300)
+ggsave("ncpBoxDRTO.png", plot = ncpBoxDRTO, width = 16, height = 5.2, units = "in", dpi = 300)
+
+
+
 
 #GCP
 gcpBoxDRTO <- CBData%>%
@@ -1024,7 +1028,7 @@ gcpBoxDRTO <- CBData%>%
   ggplot(., aes(x=surveyYear, y = GCP, fill = Reef))+
   geom_boxplot()+
   scale_fill_manual(values = "#41B6C4") +
-labs(x = "Survey Year", y = expression("Gross Carbonate Production" * "\n" * "[" * kg ~ m^-2 ~ yr^-1 * "]"), fill = "Reef")+
+  labs(x = "Survey Year", y = expression(atop("Net Carbonate Production", "[" * kg ~ m^-2 ~ yr^-1 * "]")), fill = "Reef")+
   #scale_y_continuous(limits = c(0, 10), breaks = seq(0, 14, 2), expand = c(0, 0))+
   theme_classic()
 gcpBoxDRTO
@@ -1264,12 +1268,13 @@ ncpBoxFGB  <- CBData%>%
   mutate(surveyYear=as.factor(surveyYear))%>%
   ggplot(., aes(x=surveyYear, y = NCP, fill = Reef))+
   geom_boxplot()+
-  scale_fill_manual(values = "#00b159") +
+  scale_fill_manual(values = "#56B3EF" ) +
   labs(x = "Survey Year", y = expression(atop("Net Carbonate Production", "[" * kg ~ m^-2 ~ yr^-1 * "]")), fill = "Reef")+
   #scale_y_continuous(limits = c(-2, 12), breaks = seq(-2, 12, 2), expand = c(0, 0))+
-  theme_classic()
+  theme_classic(base_size = 25)+
+  theme(legend.position = "none")
 ncpBoxFGB
-ggsave("ncpBoxFGB.png", plot = ncpBoxFGB, width = 8, height = 3, units = "in", dpi = 300)
+ggsave("ncpBoxFGB.png", plot = ncpBoxFGB, width = 17, height = 5.2, units = "in", dpi = 300)
 
 gcpBoxFGB <- CBData%>%
   filter(Reef=="EFGB")%>%
@@ -1288,12 +1293,13 @@ coralCoverBoxFGB <- CBData%>%
   mutate(surveyYear=as.factor(surveyYear))%>%
   ggplot(., aes(x=surveyYear, y = coralCover, fill = Reef))+
   geom_boxplot()+
-  scale_fill_manual(values = "#56B3EF") +
+  scale_fill_manual(values = "#00b159") +
   labs(x = "Survey Year", y = "Coral Percent Cover", fill = "Reef")+
   #scale_y_continuous(limits = c(0.5, 2), breaks = seq(0.5, 2, 0.5), expand = c(0, 0))+
-  theme_classic()
+  theme_classic(base_size = 25)+
+  theme(legend.position = "none")
 coralCoverBoxFGB
-ggsave("coralCoverBoxFGB.png", plot = coralCoverBoxFGB, width = 8, height = 6, units = "in", dpi = 300)
+ggsave("coralCoverBoxFGB.png", plot = coralCoverBoxFGB, width = 16.5, height = 5.2, units = "in", dpi = 300)
 
 
 
