@@ -1,0 +1,7 @@
+SN,region,subregion,goal_depth,Reef,site_name,SiteID,MinDate,MaxDate,n,LATITUDE,LONGITUDE,actual_depth_m,actual_depth_ft,Zone,STR_retrived_date,STR_processed_date,NOTES
+sn4459,DRTO,west,15m,Bird Key Reef,bird-key-reef,DRTO_west_15m,9/3/15 12:24,2/17/18 22:24,258745,24.611233,-82.87045,13.1064,43,,,,
+sn5006,FGB,east,20m,EFGB Buoy 3,,FGB_east_20m,6/2/15 15:24,8/5/16 21:34,123915,27.90685,-93.59923,20.7264,68,,,,
+sn4464,FLK,upper,05m,Cheeca,uki1,FLK_uki1_05m,9/23/15 17:00,5/25/16 19:59,5884,24.89742,-80.61573,3.9624,13,inshore,,,
+sn4445,PR,south,05m,La Parguera,la-parguera,PR_la-parguera_05m,1/20/15 17:43,6/20/17 18:58,254032,17.95377,-67.0507,6.096,20,,,,STR successfully recovered.
+sn4408,STT,south,05m,Brewers Bay,brewers-bay,STT_brewers-bay_05m,6/30/14 17:27,8/15/17 12:57,328843,18.34435,-64.98433,6.096,20,,,,STR successfully recovered.
+sn2628,STX,north,15m,Salt River,salt-river,STX_north_15m,9/9/13 0:04,9/12/16 8:59,316451,17.78532,-64.75953,15.24,50,,,,

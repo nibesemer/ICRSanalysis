@@ -1,7 +1,12 @@
 ---
-title: "ICRS"
-output: html_document
-date: "2026-07-02"
+title: "NCRMP Carbonate Budget Synthesis"
+author: "Nicole Besemer"
+date: "`r Sys.Date()`"
+output: 
+  html_document:
+    toc: yes
+    toc_float: true
+
 ---
 
 ```{r setup, include=FALSE}
@@ -9,10 +14,9 @@ knitr::opts_chunk$set(echo = TRUE)
 knitr::opts_knit$set(root.dir = "/Users/nicole.besemer/Documents/R/ICRS_analysis") 
 ```
 
-```{r}
+```{r, include=FALSE}
 library(ggplot2)
 library(dplyr)
-library(tidyverse)
 library(car)
 library(lme4)
 library(emmeans)
@@ -21,7 +25,20 @@ library(ggpubr)
 library(svglite)
 library(readxl)
 library(RColorBrewer)
-library(scales)
+
+library(tidyverse) # install.packages('tidyverse')
+library(magrittr) # forward operator
+library(scales) # ggplot scales
+library(kableExtra) # Tables
+library(leaflet) # Interactive Maps
+library(leaflet.extras2) # add graticule
+library(ggpubr) #ggarrange
+
+# Ggplot maps
+library(sf)
+library(rnaturalearth)
+library(rnaturalearthdata)
+library(RColorBrewer)
 
 display.brewer.all()
 show_col(brewer.pal(5, "Pastel1"))
@@ -29,12 +46,188 @@ brewer.pal(5, "YlOrRd")
 ```
 
 
+## Summary
 
-########################################################################################################################################################
-            ###################################                    Net Carbonate Production                     ######################################
-########################################################################################################################################################
+### High level findings
 
-```{r}
+#### Temperature
+-Cheeca, FGB and DRTO have expereince significat temperature above the bleaching threshold every year since 2023. 
+-FGB - During the summer, in situ temperatures are more often cooler than SST - likley due to depth gradient
+-Cheeca - During the winter, in situ temperatures are more often cooler than SST - need to look into this further why sst would be under estimating temps. 
+-DRTO - come anomolies early in the time series but no major observations. 
+
+#### Carbonate budget data
+
+-Cheeca Rocks and Flower Garden Banks are the most resilient sites
+-High coral cover drives the carbonate budget
+-Bioeroding sponges are increasing from the 2023 bleaching event
+
+### Next steps
+
+-add 2026 data
+-add STT, STX and PR to comparison analysis
+-futher compare caribbean temp and carb budget drivers. 
+
+
+## 1. Mapping
+
+```{r WS.POINTS, include=FALSE}
+metadata<-read_csv("Instrument_metadata.csv")
+
+GPS.Sites <- metadata %>%
+  group_by(region, subregion, SiteID) %>%
+  summarise(
+    Lat = mean(LATITUDE, na.rm = TRUE),
+    Lon = mean(LONGITUDE, na.rm = TRUE),
+    depth_m = mean(actual_depth_m, na.rm = TRUE),
+    min_date = min(MinDate, na.rm = TRUE),
+    number = n(),
+    .groups = "drop"
+  )
+summary(GPS.Sites)
+kable(as.data.frame(GPS.Sites, format = "markdown"))
+#write.csv(GPS.Sites, "Outputs/meanSatationGPS_FL.csv")
+```
+
+```{r all_map, echo=FALSE}
+map_all <- leaflet(GPS.Sites, height = '350px') %>%
+  addTiles() %>%
+  addScaleBar(position = "topright") %>%
+  addProviderTiles(providers$Esri.OceanBasemap, group = "Esri Ocean")%>%
+  #addProviderTiles(providers$Esri.WorldGrayCanvas) %>%
+  
+  # Sub_regions
+  addRectangles(
+    lng1 = -83.9, lat1 = 26.5,
+    lng2 = -79.0, lat2 = 24,
+    opacity = 1,
+    color = "black",
+    # color = "#F8766D",
+    weight = 2,
+    fillColor = "transparent",
+    label = "Dry Tortugas and The Florida Keys",
+    labelOptions = labelOptions(
+      noHide = TRUE, direction = "right",
+      offset = c(40, 0),
+      textOnly = FALSE)) %>%
+  
+  addRectangles(
+    lng1 = -94.2, lat1 = 28.2,
+    lng2 = -93.0, lat2 = 27.50,
+    opacity = 1,
+    color = "black",
+    weight = 2,
+    fillColor = "transparent",
+    label = "Flower Garden Banks",
+    labelOptions = labelOptions(
+      noHide = TRUE, direction = "right",
+      offset = c(10, 0),
+      textOnly = FALSE)) %>%
+  
+  addRectangles(
+    lng1 = -67.8, lat1 = 17.3,
+    lng2 = -64.0, lat2 = 18.9,
+    opacity = 1,
+    color = "black",
+    weight = 2,
+    fillColor = "transparent",
+    label = "Puerto Rico and US Virgin Islands",
+    labelOptions = labelOptions(
+      noHide = TRUE, direction = "left",
+      offset = c(-40, 0),
+      textOnly = FALSE)) %>%
+  
+  # Stations
+  addCircleMarkers(
+    lng = ~Lon, lat = ~Lat,
+    stroke = TRUE,
+    radius = 2,
+    color = "white",
+    fillColor="black",
+    weight = 1,
+    fillOpacity = 1) %>%
+  
+  ## Graticules
+  addSimpleGraticule() %>%
+  
+  fitBounds(lng1 = -93.9, lat1 = 27.95, lng2 = -64.0, lat2 = 17.65)
+
+map_all
+```
+  
+```{r, echo=FALSE}
+theme_map <- theme_bw(base_size = 12) +
+  theme(
+    panel.grid = element_blank(),
+    panel.background = element_blank(),
+    axis.title = element_text(face = "bold"),
+    axis.text = element_text(color = "black"),
+    legend.position = "right")
+```
+
+```{r all_map_ggplot, echo=FALSE}
+# Load world coastline
+sf_use_s2(FALSE)
+
+world <- ne_countries(
+  scale = "medium",
+  returnclass = "sf")
+
+bbox <- st_bbox(c(
+  xmin = -99,
+  xmax = -58,
+  ymin = 9,
+  ymax = 30), crs = st_crs(world))
+
+# Crop to your plotting extent BEFORE plotting
+world_crop <- st_crop(world, bbox)
+
+# Convert sampling locations
+sites_sf <- st_as_sf(
+  GPS.Sites,
+  coords = c("Lon", "Lat"),
+  crs = 4326)
+
+# Create map
+All_Map <- ggplot() +
+  geom_sf(
+    data = world_crop,
+    fill = "grey90",
+    color = "grey40",
+    linewidth = 0.2) +
+  
+  geom_sf(
+    data = sites_sf,
+    color = "black",
+    fill= "white",
+    size = 1) +
+  
+  coord_sf(
+    xlim = c(-99, -58),      
+    ylim = c(9, 30),
+    expand = FALSE,
+    label_graticule = "SW") +
+  
+  labs(
+    x = "Longitude",
+    y = "Latitude") +
+  
+  theme_map + theme(legend.position = "none")
+All_Map
+
+# Save as vector graphic
+#ggsave("Outputs/All_Map2.svg",
+#All_Map, width = 12, height = 8, units = "cm")
+
+```
+
+**Figure 1:** Three main regions were reef temperature was monitored.
+
+## 2. Temperature In-situ vs. Satellite 
+
+### 2.1 Cheeca Rocks Temperature
+
+```{r, include=FALSE}
 ## ------------------------------------------------------------
 ## 1) LOAD YOUR DATA  <-- REPLACE THIS SECTION WITH YOUR REAL DATA
 ## ------------------------------------------------------------
@@ -343,129 +536,7 @@ plot(x, daily$temp, type = "n", xlim = xr, ylim = temp_ylim,
 
 
 
-
-
-```{r} 
-################ data prep ##############
-FGBtempData <- read_excel("STR_EFGB.xlsx") 
-FGBDHW<- read_excel("DHW_FGB.xlsx")
-
-FGBcombined <- FGBDHW %>%
-  left_join(FGBtempData, by = "date")
-
-FGBcombinedC <-FGBcombined %>% dplyr::select(date, SST, SSTA, DHW,temp_day)
-
-
-FGBcombinedC$temp <- ifelse(!is.na(FGBcombinedC$temp_day), FGBcombinedC$temp_day, FGBcombinedC$SST)
-  
-mmm    <- 29.6   # example Maximum Monthly Mean for the site
-  bleach_thr <- mmm + 1  
-  
-###Calculate MMM  
- FGBcombinedC <- FGBcombinedC %>%
-  mutate(year = year(date),
-         month = month(date))
-
-# Mean SST for each month of each year (e.g., Jan 2015, Jan 2016, ... Jan 2024)
-monthly_means <- FGBcombinedC %>%
-  group_by(year, month) %>%
-  summarise(monthly_mean = mean(temp_day, na.rm = TRUE), .groups = "drop")
-
-# Climatological monthly mean (e.g., average of all Januaries, all Februaries, etc.)
-climatology <- FGBcombinedC %>%
-  mutate(month = as.numeric(format(date, "%m"))) %>%
-  group_by(month) %>%
-  summarize(mean_temp = mean(temp, na.rm = TRUE)) %>%
-  pull(mean_temp)
-
-
-climatology
-
-mmmFGB <- max(climatology$mean_monthly_temp, na.rm = TRUE)
-mmmFGB
-
-  bleach_thr <- mmmFGB + 1
-
-####### add classification
-classify_alert <- function(SST, DHW, mmm, bleach_thr) {
-  out <- rep("No Stress", length(SST))
-  out[SST >  mmmFGB]                          <- "Bleaching Watch"
-  out[SST >= bleach_thr & DHW < 4]         <- "Bleaching Warning"
-  out[DHW >= 4 & DHW < 8]                   <- "Alert Level 1"
-  out[DHW >= 8]                             <- "Alert Level 2"
-  factor(out, levels = c("No Stress", "Bleaching Watch", "Bleaching Warning",
-                          "Alert Level 1", "Alert Level 2"))
-}
- 
-FGBcombinedC$alert <- classify_alert(FGBcombinedC$SST, FGBcombinedC$DHW, mmm, bleach_thr)
-
-
-########### DRTO data prep
-
-DRTOtempData <- read_excel("STR_DRTO.xlsx") 
-DRTODHW<- read_excel("DHW_DRTO.xlsx")
-
-DRTOcombined <- DRTODHW %>%
-  left_join(DRTOtempData, by = "date")
-
-DRTOcombinedC <-DRTOcombined %>% dplyr::select(date, SST, SSTA, DHW,temp_day)
-
-
-DRTOcombinedC$temp <- ifelse(!is.na(DRTOcombinedC$temp_day), DRTOcombinedC$temp_day, DRTOcombinedC$SST)
-
-
-mmm    <- 29.5798   # example Maximum Monthly Mean for the site
-  bleach_thr <- mmm + 1
-  
-  
-###Calculate MMM  
- DRTOcombinedC <- DRTOcombinedC %>%
-  mutate(year = year(date),
-         month = month(date))
-
-# Mean SST for each month of each year (e.g., Jan 2015, Jan 2016, ... Jan 2024)
-monthly_means <- DRTOcombinedC %>%
-  group_by(year, month) %>%
-  summarise(monthly_mean = mean(temp_day, na.rm = TRUE), .groups = "drop")
-
-# Climatological monthly mean (e.g., average of all Januaries, all Februaries, etc.)
-climatology <- DRTOcombinedC %>%
-  mutate(month = as.numeric(format(date, "%m"))) %>%
-  group_by(month) %>%
-  summarize(mean_temp = mean(temp, na.rm = TRUE)) %>%
-  pull(mean_temp)
-
-climatology
-
-mmmDRTO <- max(climatology$mean_monthly_temp, na.rm = TRUE)
-mmmDRTO
-
-  bleach_thr <- mmmDRTO + 1
-
-####### add classification
-classify_alert <- function(SST, DHW, mmm, bleach_thr) {
-  out <- rep("No Stress", length(SST))
-  out[SST >  mmm]                          <- "Bleaching Watch"
-  out[SST >= bleach_thr & DHW < 4]         <- "Bleaching Warning"
-  out[DHW >= 4 & DHW < 8]                   <- "Alert Level 1"
-  out[DHW >= 8]                             <- "Alert Level 2"
-  factor(out, levels = c("No Stress", "Bleaching Watch", "Bleaching Warning",
-                          "Alert Level 1", "Alert Level 2"))
-}
- 
-DRTOcombinedC$alert <- classify_alert(DRTOcombinedC$SST, DRTOcombinedC$DHW, mmm, bleach_thr)
-DRTOcombinedC$date <- as.Date(DRTOcombinedC$date)
-daily$date <- as.Date(daily$date)
-
-# Build a master daily date sequence spanning the full range of your data
-all_dates <- seq(min(DRTOcombinedC$date), max(DRTOcombinedC$date), by = "day")
-
-daily <- data.frame(date = all_dates)
-
-# Merge your existing columns onto the full date sequence (missing -> NA)
-daily <- merge(daily, DRTOcombinedC, by = "date", all.x = TRUE)
-
-write.csv(DRTOcombinedC, "my_data.csv", row.names = FALSE)
+```{r, Cheeca Temp, echo=FALSE} 
 
 
 ######### Cheeca data prep
@@ -503,7 +574,7 @@ climatology <- CheecacombinedC %>%
   summarize(mean_temp = mean(temp, na.rm = TRUE)) %>%
   pull(mean_temp)
 
-climatology
+#climatology
 
 
 ####### add classification
@@ -520,13 +591,312 @@ classify_alert <- function(SST, DHW, mmm, bleach_thr) {
 CheecacombinedC$alert <- classify_alert(CheecacombinedC$SST, CheecacombinedC$DHW, mmm, bleach_thr)
 CheecacombinedC$date <- as.Date(CheecacombinedC$date)
 
+##### plot both temps ########
 
+plot_reef_stress <- function(daily, mmm, bleach_thr,
+                              climatology = NULL,
+                              plot_climatology = TRUE,
+                              site_name = "Site Name",
+                              temp_ylim = c(15, 35),
+                              dhw_ylim  = c(0, 25),
+                              out_file = NULL) {
+
+  if (!is.null(out_file)) {
+    png(out_file, width = 2000, height = 780, res = 150)
+    on.exit(dev.off(), add = TRUE)
+  }
+
+  # make sure date is Date class
+  daily$date <- as.Date(daily$date)
+
+  x  <- daily$date
+  xr <- range(x)
+
+  # SST used ONLY where temp_day is missing (the "gap-fill" line)
+  sst_gapfill <- ifelse(is.na(daily$temp_day),
+                         daily$SST, NA)
+
+  layout(matrix(1:2, nrow = 2), heights = c(4, 1.3))
+
+  ## ---- PANEL 1: temperature + DHW ----
+  par(mar = c(0, 5, 3, 5))
+
+  plot(x, daily$temp_day, type = "n", xlim = xr, ylim = temp_ylim,
+       xaxt = "n", yaxt = "n", xlab = "", ylab = "",
+       main = paste0(site_name), bty = "n")
+
+  grid_temps <- pretty(temp_ylim, n = 5)
+  abline(h = grid_temps, col = "grey85", lty = 1)
+
+  axis(2, at = grid_temps, las = 1, col.axis = "red3", col = "black")
+  mtext("Temperature (\u00B0C)", side = 2, line = 3.2, col = "red3")
+
+  # right axis (DHW)
+  par(new = TRUE)
+  plot(x, daily$DHW, type = "n", xlim = xr, ylim = dhw_ylim,
+       xaxt = "n", yaxt = "n", xlab = "", ylab = "", bty = "n")
+  axis(4, las = 1, col.axis = "orange3", col = "black")
+  mtext("Degree Heating Weeks (\u00B0C-week)", side = 4, line = 3.2, col = "orange3")
+
+  polygon(c(x, rev(x)), c(daily$DHW, rep(0, length(x))),
+          col = adjustcolor("orange", alpha.f = 0.5), border = NA)
+
+  abline(h = c(4, 8), col = "orangered", lty = 2)
+
+  # --- SST gap-fill line: thin, only visible where temp_day is NA ---
+  par(new = TRUE)
+  plot(x, sst_gapfill, type = "l", xlim = xr, ylim = temp_ylim,
+       xaxt = "n", yaxt = "n", xlab = "", ylab = "", bty = "n",
+       col = "steelblue", lwd = 1.5)
+
+  # --- temp_day line: bold, prominent, drawn on top ---
+  par(new = TRUE)
+  plot(x, daily$temp_day, type = "l", xlim = xr, ylim = temp_ylim,
+       xaxt = "n", yaxt = "n", xlab = "", ylab = "", bty = "n",
+       col = "darkblue", lwd = 2)
+
+  # bleaching threshold (solid black) & max monthly mean (dashed black)
+  abline(h = bleach_thr, col = "black", lty = 1, lwd = 1)
+  abline(h = mmm,        col = "black", lty = 2, lwd = 1)
+
+  if (plot_climatology && !is.null(climatology)) {
+    yrs <- unique(format(x, "%Y"))
+    for (yr in yrs) {
+      mid_month_dates <- as.Date(paste(yr, 1:12, 15, sep = "-"))
+      keep <- mid_month_dates >= xr[1] & mid_month_dates <= xr[2]
+      points(mid_month_dates[keep], climatology[keep], pch = 3, col = "cyan3",
+             cex = 0.9, lwd = 1.5)
+    }
+  }
+
+legend("top", horiz = TRUE, bty = "n", cex = 0.75, xpd = NA, inset = c(0, -0.08),
+       legend = c("Bottom Temp", "SST", "Bleaching Threshold",
+                  "Max Monthly Mean", "4, 8 DHWs"),
+       col    = c("darkblue", "steelblue", "black", "black", "orangered"),
+       lty    = c(1, 1, 1, 2, 2),
+       lwd    = c(2, 1.5, 1, 1, 1),
+       seg.len = 1.2,
+       x.intersp = 0.6,
+       text.width = NA)
+
+  ## ---- PANEL 2: bottom color strip (alert levels) ----
+  par(mar = c(3, 5, 0, 5))
+
+  plot(x, rep(1, length(x)), type = "n", xlim = xr, ylim = c(0, 1),
+       xaxt = "n", yaxt = "n", xlab = "", ylab = "", bty = "n")
+
+  day_w <- as.numeric(diff(x[1:2]))
+  rect(x - day_w/2, 0, x + day_w/2, 1,
+       col = alert_colors[as.character(daily$alert)], border = NA)
+
+  # month tick marks + labels — only if the range is short enough to read
+  date_range_days <- as.numeric(diff(xr))
+
+  if (date_range_days <= 730) {
+    # short range (<= ~2 years): show monthly ticks like the original NOAA plot
+    month_starts <- seq(as.Date(format(xr[1], "%Y-%m-01")), xr[2], by = "month")
+    axis(1, at = month_starts, labels = format(month_starts, "%b"),
+         las = 1, cex.axis = 0.7, tick = TRUE)
+
+    year_starts <- seq(as.Date(format(xr[1], "%Y-01-01")), xr[2], by = "year")
+    mtext(format(year_starts, "%Y"), side = 1, line = 2,
+          at = year_starts + 182, cex = 0.8)
+
+  } else {
+    # long range (multi-year): just show year ticks
+    year_starts <- seq(as.Date(format(xr[1], "%Y-01-01")), xr[2], by = "year")
+    axis(1, at = year_starts, labels = format(year_starts, "%Y"),
+         las = 1, cex.axis = 1.1, tick = TRUE)
+  }
+}
+ 
+## ------------------------------------------------------------
+## 4) RUN IT
+## ------------------------------------------------------------
+ 
+plot_reef_stress(
+  daily             = CheecacombinedC,
+  mmm               = mmm,
+  bleach_thr        = bleach_thr,
+  climatology       = NULL, 
+  plot_climatology  = if (exists("plot_climatology")) plot_climatology else FALSE,
+  site_name         = "Cheeca Rocks",
+  out_file          = #"Cheecatemp2.png" # <-- writes a real 1500x780 PNG
+)
 
 
 ```
 
+```{r, Cheeca comparison, echo=FALSE}
+# Two-panel plot: SST vs benthic temperature over time, plus their difference
+#
+# Assumes FGBcombinedC has:
+#   date      : date/datetime column
+#   SST       : sea surface temperature
+#   temp_day  : benthic temperature (may have missing values)
 
-```{r}
+library(dplyr)
+library(ggplot2)
+library(patchwork)
+
+# --- Prep -------------------------------------------------------------
+
+df <- CheecacombinedC %>%
+  mutate(date = as.Date(date)) %>%
+  arrange(date) %>%
+  mutate(diff = SST - temp_day)
+
+# Identify contiguous stretches where temp_day is missing, to shade them
+missing_flag <- is.na(df$temp_day)
+gap_spans <- list()
+start_date <- NA
+
+for (i in seq_along(missing_flag)) {
+  if (missing_flag[i] && is.na(start_date)) {
+    start_date <- df$date[i]
+  } else if (!missing_flag[i] && !is.na(start_date)) {
+    gap_spans[[length(gap_spans) + 1]] <- c(start_date, df$date[i - 1])
+    start_date <- NA
+  }
+}
+if (!is.na(start_date)) {
+  gap_spans[[length(gap_spans) + 1]] <- c(start_date, df$date[nrow(df)])
+}
+
+gap_df <- if (length(gap_spans) > 0) {
+  do.call(rbind, lapply(gap_spans, function(g) {
+    data.frame(xmin = g[1], xmax = g[2])
+  })) %>%
+    mutate(xmin = as.Date(xmin, origin = "1970-01-01"),
+           xmax = as.Date(xmax, origin = "1970-01-01"))
+} else {
+  data.frame(xmin = as.Date(character()), xmax = as.Date(character()))
+}
+
+# --- Panel 1: overlaid time series -------------------------------------
+p1 <- ggplot(df, aes(x = date)) +
+  { if (nrow(gap_df) > 0)
+      geom_rect(data = gap_df, inherit.aes = FALSE,
+                aes(xmin = xmin, xmax = xmax, ymin = -Inf, ymax = Inf),
+                fill = "grey85", alpha = 0.6) } +
+  geom_line(aes(y = SST, color = "SST"), linewidth = 0.6) +
+  geom_line(aes(y = temp_day, color = "Benthic"), linewidth = 0.6) +
+  scale_color_manual(name = NULL,
+                      values = c("SST" = "#2a78d6", "Benthic" = "#eda100")) +
+  scale_x_date(date_breaks = "1 year", date_labels = "%Y",
+               expand = expansion(mult = c(0.01, 0.01))) +
+  labs(y = "Temperature (\u00b0C)", x = NULL) +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(hjust = 0.5))+
+  theme(legend.position = "top",
+        panel.grid.minor = element_blank(),
+        axis.text.x = element_blank(),   # optional: hide top panel's x labels since p2 shows them
+        axis.ticks.x = element_blank())
+
+# --- Panel 2: difference (SST - benthic), diverging colors --------------
+p2 <- ggplot(df, aes(x = date, y = diff)) +
+  { if (nrow(gap_df) > 0)
+      geom_rect(data = gap_df, inherit.aes = FALSE,
+                aes(xmin = xmin, xmax = xmax, ymin = -Inf, ymax = Inf),
+                fill = "grey85", alpha = 0.6) } +
+  geom_col(aes(fill = diff >= 0), width = 1, na.rm = TRUE) +
+  scale_fill_manual(values = c("TRUE" = "#e34948", "FALSE" = "#2a78d6"), guide = "none") +
+  geom_hline(yintercept = 0, color = "grey40", linewidth = 0.3) +
+   scale_x_date(date_breaks = "1 year", date_labels = "%Y",
+               expand = expansion(mult = c(0.01, 0.01))) +
+  labs(y = "SST \u2212 Benthic (\u00b0C)", x = "Date") +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.minor = element_blank())
+
+# --- Combine and save ----------------------------------------------------
+combined <- (p1 / p2) + plot_layout(heights = c(2, 1)) +
+  plot_annotation(title = "Cheeca Rocks SST vs benthic temperature",
+                   theme = theme(plot.title = element_text(hjust = 0.6)))
+combined <- combined & theme(
+  text = element_text(size = 16),
+  axis.title = element_text(size = 11),
+  axis.text = element_text(size = 12),
+  plot.title = element_text(size = 16, hjust = 0.6)
+)
+combined
+
+ggsave("Cheecasst_vs_benthic.png", combined, width = 12, height = 6, dpi = 300)
+```
+
+
+### 2.2 Dry Tortugas Temperature
+
+
+
+```{r, DRTO temp comparison,echo=FALSE}
+########### DRTO data prep
+
+DRTOtempData <- read_excel("STR_DRTO.xlsx") 
+DRTODHW<- read_excel("DHW_DRTO.xlsx")
+
+DRTOcombined <- DRTODHW %>%
+  left_join(DRTOtempData, by = "date")
+
+DRTOcombinedC <-DRTOcombined %>% dplyr::select(date, SST, SSTA, DHW,temp_day)
+
+
+DRTOcombinedC$temp <- ifelse(!is.na(DRTOcombinedC$temp_day), DRTOcombinedC$temp_day, DRTOcombinedC$SST)
+
+
+mmm    <- 29.5798   # example Maximum Monthly Mean for the site
+  bleach_thr <- mmm + 1
+  
+  
+###Calculate MMM  
+ DRTOcombinedC <- DRTOcombinedC %>%
+  mutate(year = year(date),
+         month = month(date))
+
+# Mean SST for each month of each year (e.g., Jan 2015, Jan 2016, ... Jan 2024)
+monthly_means <- DRTOcombinedC %>%
+  group_by(year, month) %>%
+  summarise(monthly_mean = mean(temp_day, na.rm = TRUE), .groups = "drop")
+
+# Climatological monthly mean (e.g., average of all Januaries, all Februaries, etc.)
+climatology <- DRTOcombinedC %>%
+  mutate(month = as.numeric(format(date, "%m"))) %>%
+  group_by(month) %>%
+  summarize(mean_temp = mean(temp, na.rm = TRUE)) %>%
+  pull(mean_temp)
+
+#climatology
+#climatology <- as.data.frame(climatology)
+
+#mmmDRTO <- max(climatology$mean_monthly_temp, na.rm = TRUE)
+#mmmDRTO
+
+  #bleach_thr <- mmmDRTO + 1
+
+####### add classification
+classify_alert <- function(SST, DHW, mmm, bleach_thr) {
+  out <- rep("No Stress", length(SST))
+  out[SST >  mmm]                          <- "Bleaching Watch"
+  out[SST >= bleach_thr & DHW < 4]         <- "Bleaching Warning"
+  out[DHW >= 4 & DHW < 8]                   <- "Alert Level 1"
+  out[DHW >= 8]                             <- "Alert Level 2"
+  factor(out, levels = c("No Stress", "Bleaching Watch", "Bleaching Warning",
+                          "Alert Level 1", "Alert Level 2"))
+}
+ 
+DRTOcombinedC$alert <- classify_alert(DRTOcombinedC$SST, DRTOcombinedC$DHW, mmm, bleach_thr)
+DRTOcombinedC$date <- as.Date(DRTOcombinedC$date)
+daily$date <- as.Date(daily$date)
+
+# Build a master daily date sequence spanning the full range of your data
+all_dates <- seq(min(DRTOcombinedC$date), max(DRTOcombinedC$date), by = "day")
+
+daily <- data.frame(date = all_dates)
+
+# Merge your existing columns onto the full date sequence (missing -> NA)
+daily <- merge(daily, DRTOcombinedC, by = "date", all.x = TRUE)
+
+write.csv(DRTOcombinedC, "my_data.csv", row.names = FALSE)
+
 
 
 ##### plot both temps ########
@@ -659,7 +1029,7 @@ plot_reef_stress(
   climatology       = NULL, 
   plot_climatology  = if (exists("plot_climatology")) plot_climatology else FALSE,
   site_name         = "Dry Tortugas National Park",
-  out_file          = "DRTOtemp2.png" # <-- writes a real 1500x780 PNG
+  out_file          = #"DRTOtemp2.png" # <-- writes a real 1500x780 PNG
 )
 
 
@@ -669,14 +1039,403 @@ plot_reef_stress(
 
 ```
 
+```{r, DRTO comparison, echo=FALSE}
+# Two-panel plot: SST vs benthic temperature over time, plus their difference
+#
+# Assumes FGBcombinedC has:
+#   date      : date/datetime column
+#   SST       : sea surface temperature
+#   temp_day  : benthic temperature (may have missing values)
+
+library(dplyr)
+library(ggplot2)
+library(patchwork)
+
+# --- Prep -------------------------------------------------------------
+
+df <- DRTOcombinedC %>%
+  mutate(date = as.Date(date)) %>%
+  arrange(date) %>%
+  mutate(diff = SST - temp_day)
+
+# Identify contiguous stretches where temp_day is missing, to shade them
+missing_flag <- is.na(df$temp_day)
+gap_spans <- list()
+start_date <- NA
+
+for (i in seq_along(missing_flag)) {
+  if (missing_flag[i] && is.na(start_date)) {
+    start_date <- df$date[i]
+  } else if (!missing_flag[i] && !is.na(start_date)) {
+    gap_spans[[length(gap_spans) + 1]] <- c(start_date, df$date[i - 1])
+    start_date <- NA
+  }
+}
+if (!is.na(start_date)) {
+  gap_spans[[length(gap_spans) + 1]] <- c(start_date, df$date[nrow(df)])
+}
+
+gap_df <- if (length(gap_spans) > 0) {
+  do.call(rbind, lapply(gap_spans, function(g) {
+    data.frame(xmin = g[1], xmax = g[2])
+  })) %>%
+    mutate(xmin = as.Date(xmin, origin = "1970-01-01"),
+           xmax = as.Date(xmax, origin = "1970-01-01"))
+} else {
+  data.frame(xmin = as.Date(character()), xmax = as.Date(character()))
+}
+
+# --- Panel 1: overlaid time series -------------------------------------
+p1 <- ggplot(df, aes(x = date)) +
+  { if (nrow(gap_df) > 0)
+      geom_rect(data = gap_df, inherit.aes = FALSE,
+                aes(xmin = xmin, xmax = xmax, ymin = -Inf, ymax = Inf),
+                fill = "grey85", alpha = 0.6) } +
+  geom_line(aes(y = SST, color = "SST"), linewidth = 0.6) +
+  geom_line(aes(y = temp_day, color = "Benthic"), linewidth = 0.6) +
+  scale_color_manual(name = NULL,
+                      values = c("SST" = "#2a78d6", "Benthic" = "#eda100")) +
+  scale_x_date(date_breaks = "1 year", date_labels = "%Y",
+               expand = expansion(mult = c(0.01, 0.01))) +
+  labs(y = "Temperature (\u00b0C)", x = NULL) +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(hjust = 0.5))+
+  theme(legend.position = "top",
+        panel.grid.minor = element_blank(),
+        axis.text.x = element_blank(),   # optional: hide top panel's x labels since p2 shows them
+        axis.ticks.x = element_blank())
+
+# --- Panel 2: difference (SST - benthic), diverging colors --------------
+p2 <- ggplot(df, aes(x = date, y = diff)) +
+  { if (nrow(gap_df) > 0)
+      geom_rect(data = gap_df, inherit.aes = FALSE,
+                aes(xmin = xmin, xmax = xmax, ymin = -Inf, ymax = Inf),
+                fill = "grey85", alpha = 0.6) } +
+  geom_col(aes(fill = diff >= 0), width = 1, na.rm = TRUE) +
+  scale_fill_manual(values = c("TRUE" = "#e34948", "FALSE" = "#2a78d6"), guide = "none") +
+  geom_hline(yintercept = 0, color = "grey40", linewidth = 0.3) +
+   scale_x_date(date_breaks = "1 year", date_labels = "%Y",
+               expand = expansion(mult = c(0.01, 0.01))) +
+  labs(y = "SST \u2212 Benthic (\u00b0C)", x = "Date") +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.minor = element_blank())
+
+# --- Combine and save ----------------------------------------------------
+combined <- (p1 / p2) + plot_layout(heights = c(2, 1)) +
+  plot_annotation(title = "Dry Tortuga's SST vs benthic temperature",
+                   theme = theme(plot.title = element_text(hjust = 0.6)))
+combined <- combined & theme(
+  text = element_text(size = 16),
+  axis.title = element_text(size = 11),
+  axis.text = element_text(size = 12),
+  plot.title = element_text(size = 16, hjust = 0.6)
+)
+combined
+
+#ggsave("DRTOsst_vs_benthic.png", combined, width = 12, height = 6, dpi = 300)
+```
+
+### 2.3 Flower Garden Banks Temperature
+
+
+```{r, FGB temp, echo=FALSE}
+################ data prep ##############
+FGBtempData <- read_excel("STR_EFGB.xlsx") 
+FGBDHW<- read_excel("DHW_FGB.xlsx")
+
+FGBcombined <- FGBDHW %>%
+  left_join(FGBtempData, by = "date")
+
+FGBcombinedC <-FGBcombined %>% dplyr::select(date, SST, SSTA, DHW,temp_day)
+
+
+FGBcombinedC$temp <- ifelse(!is.na(FGBcombinedC$temp_day), FGBcombinedC$temp_day, FGBcombinedC$SST)
+  
+mmm    <- 29.6   # example Maximum Monthly Mean for the site
+  bleach_thr <- mmm + 1  
+  
+###Calculate MMM  
+ FGBcombinedC <- FGBcombinedC %>%
+  mutate(year = year(date),
+         month = month(date))
+
+# Mean SST for each month of each year (e.g., Jan 2015, Jan 2016, ... Jan 2024)
+monthly_means <- FGBcombinedC %>%
+  group_by(year, month) %>%
+  summarise(monthly_mean = mean(temp_day, na.rm = TRUE), .groups = "drop")
+
+# Climatological monthly mean (e.g., average of all Januaries, all Februaries, etc.)
+climatology <- FGBcombinedC %>%
+  mutate(month = as.numeric(format(date, "%m"))) %>%
+  group_by(month) %>%
+  summarize(mean_temp = mean(temp, na.rm = TRUE)) %>%
+  pull(mean_temp)
+
+
+#climatology
+
+#mmmFGB <- max(climatology$mean_monthly_temp, na.rm = TRUE)
+#mmmFGB
+
+ # bleach_thr <- mmm + 1
+
+####### add classification
+classify_alert <- function(SST, DHW, mmm, bleach_thr) {
+  out <- rep("No Stress", length(SST))
+  out[SST >  mmm]                          <- "Bleaching Watch"
+  out[SST >= bleach_thr & DHW < 4]         <- "Bleaching Warning"
+  out[DHW >= 4 & DHW < 8]                   <- "Alert Level 1"
+  out[DHW >= 8]                             <- "Alert Level 2"
+  factor(out, levels = c("No Stress", "Bleaching Watch", "Bleaching Warning",
+                          "Alert Level 1", "Alert Level 2"))
+}
+ 
+FGBcombinedC$alert <- classify_alert(FGBcombinedC$SST, FGBcombinedC$DHW, mmm, bleach_thr)
 
 
 
+
+##### plot both temps ########
+
+plot_reef_stress <- function(daily, mmm, bleach_thr,
+                              climatology = NULL,
+                              plot_climatology = TRUE,
+                              site_name = "Site Name",
+                              temp_ylim = c(15, 35),
+                              dhw_ylim  = c(0, 25),
+                              out_file = NULL) {
+
+  if (!is.null(out_file)) {
+    png(out_file, width = 2000, height = 780, res = 150)
+    on.exit(dev.off(), add = TRUE)
+  }
+
+  # make sure date is Date class
+  daily$date <- as.Date(daily$date)
+
+  x  <- daily$date
+  xr <- range(x)
+
+  # SST used ONLY where temp_day is missing (the "gap-fill" line)
+  sst_gapfill <- ifelse(is.na(daily$temp_day),
+                         daily$SST, NA)
+
+  layout(matrix(1:2, nrow = 2), heights = c(4, 1.3))
+
+  ## ---- PANEL 1: temperature + DHW ----
+  par(mar = c(0, 5, 3, 5))
+
+  plot(x, daily$temp_day, type = "n", xlim = xr, ylim = temp_ylim,
+       xaxt = "n", yaxt = "n", xlab = "", ylab = "",
+       main = paste0(site_name), bty = "n")
+
+  grid_temps <- pretty(temp_ylim, n = 5)
+  abline(h = grid_temps, col = "grey85", lty = 1)
+
+  axis(2, at = grid_temps, las = 1, col.axis = "red3", col = "black")
+  mtext("Temperature (\u00B0C)", side = 2, line = 3.2, col = "red3")
+
+  # right axis (DHW)
+  par(new = TRUE)
+  plot(x, daily$DHW, type = "n", xlim = xr, ylim = dhw_ylim,
+       xaxt = "n", yaxt = "n", xlab = "", ylab = "", bty = "n")
+  axis(4, las = 1, col.axis = "orange3", col = "black")
+  mtext("Degree Heating Weeks (\u00B0C-week)", side = 4, line = 3.2, col = "orange3")
+
+  polygon(c(x, rev(x)), c(daily$DHW, rep(0, length(x))),
+          col = adjustcolor("orange", alpha.f = 0.5), border = NA)
+
+  abline(h = c(4, 8), col = "orangered", lty = 2)
+
+  # --- SST gap-fill line: thin, only visible where temp_day is NA ---
+  par(new = TRUE)
+  plot(x, sst_gapfill, type = "l", xlim = xr, ylim = temp_ylim,
+       xaxt = "n", yaxt = "n", xlab = "", ylab = "", bty = "n",
+       col = "steelblue", lwd = 1.5)
+
+  # --- temp_day line: bold, prominent, drawn on top ---
+  par(new = TRUE)
+  plot(x, daily$temp_day, type = "l", xlim = xr, ylim = temp_ylim,
+       xaxt = "n", yaxt = "n", xlab = "", ylab = "", bty = "n",
+       col = "darkblue", lwd = 2)
+
+  # bleaching threshold (solid black) & max monthly mean (dashed black)
+  abline(h = bleach_thr, col = "black", lty = 1, lwd = 1)
+  abline(h = mmm,        col = "black", lty = 2, lwd = 1)
+
+  if (plot_climatology && !is.null(climatology)) {
+    yrs <- unique(format(x, "%Y"))
+    for (yr in yrs) {
+      mid_month_dates <- as.Date(paste(yr, 1:12, 15, sep = "-"))
+      keep <- mid_month_dates >= xr[1] & mid_month_dates <= xr[2]
+      points(mid_month_dates[keep], climatology[keep], pch = 3, col = "cyan3",
+             cex = 0.9, lwd = 1.5)
+    }
+  }
+
+legend("top", horiz = TRUE, bty = "n", cex = 0.75, xpd = NA, inset = c(0, -0.08),
+       legend = c("Bottom Temp", "SST", "Bleaching Threshold",
+                  "Max Monthly Mean", "4, 8 DHWs"),
+       col    = c("darkblue", "steelblue", "black", "black", "orangered"),
+       lty    = c(1, 1, 1, 2, 2),
+       lwd    = c(2, 1.5, 1, 1, 1),
+       seg.len = 1.2,
+       x.intersp = 0.6,
+       text.width = NA)
+
+  ## ---- PANEL 2: bottom color strip (alert levels) ----
+  par(mar = c(3, 5, 0, 5))
+
+  plot(x, rep(1, length(x)), type = "n", xlim = xr, ylim = c(0, 1),
+       xaxt = "n", yaxt = "n", xlab = "", ylab = "", bty = "n")
+
+  day_w <- as.numeric(diff(x[1:2]))
+  rect(x - day_w/2, 0, x + day_w/2, 1,
+       col = alert_colors[as.character(daily$alert)], border = NA)
+
+  # month tick marks + labels — only if the range is short enough to read
+  date_range_days <- as.numeric(diff(xr))
+
+  if (date_range_days <= 730) {
+    # short range (<= ~2 years): show monthly ticks like the original NOAA plot
+    month_starts <- seq(as.Date(format(xr[1], "%Y-%m-01")), xr[2], by = "month")
+    axis(1, at = month_starts, labels = format(month_starts, "%b"),
+         las = 1, cex.axis = 0.7, tick = TRUE)
+
+    year_starts <- seq(as.Date(format(xr[1], "%Y-01-01")), xr[2], by = "year")
+    mtext(format(year_starts, "%Y"), side = 1, line = 2,
+          at = year_starts + 182, cex = 0.8)
+
+  } else {
+    # long range (multi-year): just show year ticks
+    year_starts <- seq(as.Date(format(xr[1], "%Y-01-01")), xr[2], by = "year")
+    axis(1, at = year_starts, labels = format(year_starts, "%Y"),
+         las = 1, cex.axis = 1.1, tick = TRUE)
+  }
+}
+ 
+## ------------------------------------------------------------
+## 4) RUN IT
+## ------------------------------------------------------------
+ 
+plot_reef_stress(
+  daily             = FGBcombinedC,
+  mmm               = mmm,
+  bleach_thr        = bleach_thr,
+  climatology       = NULL, 
+  plot_climatology  = if (exists("plot_climatology")) plot_climatology else FALSE,
+  site_name         = "Flower Garden Banks National Marine Sanctuary",
+  out_file          = #"FGBtemp2.png" # <-- writes a real 1500x780 PNG
+)
+
+
+```
+
+```{r, FGB comparison, echo=FALSE}
+# Two-panel plot: SST vs benthic temperature over time, plus their difference
+#
+# Assumes FGBcombinedC has:
+#   date      : date/datetime column
+#   SST       : sea surface temperature
+#   temp_day  : benthic temperature (may have missing values)
+
+library(dplyr)
+library(ggplot2)
+library(patchwork)
+
+# --- Prep -------------------------------------------------------------
+df <- FGBcombinedC %>%
+  mutate(date = as.Date(date)) %>%
+  arrange(date) %>%
+  mutate(diff = SST - temp_day)
+
+# Identify contiguous stretches where temp_day is missing, to shade them
+missing_flag <- is.na(df$temp_day)
+gap_spans <- list()
+start_date <- NA
+
+for (i in seq_along(missing_flag)) {
+  if (missing_flag[i] && is.na(start_date)) {
+    start_date <- df$date[i]
+  } else if (!missing_flag[i] && !is.na(start_date)) {
+    gap_spans[[length(gap_spans) + 1]] <- c(start_date, df$date[i - 1])
+    start_date <- NA
+  }
+}
+if (!is.na(start_date)) {
+  gap_spans[[length(gap_spans) + 1]] <- c(start_date, df$date[nrow(df)])
+}
+
+gap_df <- if (length(gap_spans) > 0) {
+  do.call(rbind, lapply(gap_spans, function(g) {
+    data.frame(xmin = g[1], xmax = g[2])
+  })) %>%
+    mutate(xmin = as.Date(xmin, origin = "1970-01-01"),
+           xmax = as.Date(xmax, origin = "1970-01-01"))
+} else {
+  data.frame(xmin = as.Date(character()), xmax = as.Date(character()))
+}
+
+# --- Panel 1: overlaid time series -------------------------------------
+p1 <- ggplot(df, aes(x = date)) +
+  { if (nrow(gap_df) > 0)
+      geom_rect(data = gap_df, inherit.aes = FALSE,
+                aes(xmin = xmin, xmax = xmax, ymin = -Inf, ymax = Inf),
+                fill = "grey85", alpha = 0.6) } +
+  geom_line(aes(y = SST, color = "SST"), linewidth = 0.6) +
+  geom_line(aes(y = temp_day, color = "Benthic"), linewidth = 0.6) +
+  scale_color_manual(name = NULL,
+                      values = c("SST" = "#2a78d6", "Benthic" = "#eda100")) +
+  scale_x_date(date_breaks = "1 year", date_labels = "%Y",
+               expand = expansion(mult = c(0.01, 0.01))) +
+  labs(y = "Temperature (\u00b0C)", x = NULL) +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(hjust = 0.5))+
+  theme(legend.position = "top",
+        panel.grid.minor = element_blank(),
+        axis.text.x = element_blank(),   # optional: hide top panel's x labels since p2 shows them
+        axis.ticks.x = element_blank())
+
+# --- Panel 2: difference (SST - benthic), diverging colors --------------
+p2 <- ggplot(df, aes(x = date, y = diff)) +
+  { if (nrow(gap_df) > 0)
+      geom_rect(data = gap_df, inherit.aes = FALSE,
+                aes(xmin = xmin, xmax = xmax, ymin = -Inf, ymax = Inf),
+                fill = "grey85", alpha = 0.6) } +
+  geom_col(aes(fill = diff >= 0), width = 1, na.rm = TRUE) +
+  scale_fill_manual(values = c("TRUE" = "#e34948", "FALSE" = "#2a78d6"), guide = "none") +
+  geom_hline(yintercept = 0, color = "grey40", linewidth = 0.3) +
+   scale_x_date(date_breaks = "1 year", date_labels = "%Y",
+               expand = expansion(mult = c(0.01, 0.01))) +
+  labs(y = "SST \u2212 Benthic (\u00b0C)", x = "Date") +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.minor = element_blank())
+
+# --- Combine and save ----------------------------------------------------
+combined <- (p1 / p2) + plot_layout(heights = c(2, 1)) +
+  plot_annotation(title = "FGB SST vs benthic temperature",
+                   theme = theme(plot.title = element_text(hjust = 0.6)))
+combined <- combined & theme(
+  text = element_text(size = 16),
+  axis.title = element_text(size = 11),
+  axis.text = element_text(size = 12),
+  plot.title = element_text(size = 16, hjust = 0.6)
+)
+combined
+
+#ggsave("FGBsst_vs_benthic.png", combined, width = 12, height = 6, dpi = 300)
+```
+
+
+
+## 3. Carbonate Production Analysis
+
+### 3.1 Combined data
 
 
 Combined Plots
 
-```{r}
+```{r, echo=FALSE}
 ##############################      Figures         ##################################
 CBData <- read_excel("CBdata.xlsx") 
 CBDataPFStats<- read_excel("CBdataPFstats.xlsx")
@@ -692,7 +1451,7 @@ analysis_type_colors <- c("#F09656", "#56B3EF", "#00b159" )
 #NCP
 ncpBox  <- CBData%>%
   #filter(surveyYear>2020)%>%
-  #mutate(surveyYear=as.factor(surveyYear))%>%
+  mutate(surveyYear=as.factor(surveyYear))%>%
   ggplot(., aes(x=surveyYear, y = NCP, fill = Reef))+
   geom_boxplot()+
   scale_fill_manual(values = analysis_type_colors) +
@@ -704,7 +1463,7 @@ ggsave("ncpBoxplotAllYears.png", plot = ncpBox, width = 8, height = 6, units = "
 
 #GCP
 gcpBox <- CBData%>%
-  filter(surveyYear>2020)%>%
+  #filter(surveyYear>2020)%>%
   mutate(surveyYear=as.factor(surveyYear))%>%
   ggplot(., aes(x=surveyYear, y = GCP, fill = Reef))+
   geom_boxplot()+
@@ -717,7 +1476,7 @@ ggsave("gcpBoxplot.png", plot = gcpBox, width = 8, height = 6, units = "in", dpi
 
 #GCE
 gceBox <- CBData%>%
-  filter(surveyYear>2020)%>%
+  #filter(surveyYear>2020)%>%
   mutate(surveyYear=as.factor(surveyYear))%>%
   ggplot(., aes(x=surveyYear, y = GCE, fill = Reef))+
   geom_boxplot()+
@@ -745,9 +1504,9 @@ ggsave("pfishdensityBoxplot.png", plot = gceBox, width = 8, height = 6, units = 
 ```
 
 
-Cheeca Rocks Data
+### 3.2 Cheeca Rocks Data
 
-```{r}
+```{r, echo=FALSE}
 
 #### NCP, GCP, GCE BOXPLOTS all years reef specific
 
@@ -997,9 +1756,9 @@ cld(postHocSqrtCheecacoral)
 
 
 ```
-Dry Tortugas All years
+### 3.3 Dry Tortugas Data
 
-```{r}
+```{r DRTO carb budget, echo=FALSE}
 
 #####allll years DRTO
 
@@ -1013,7 +1772,7 @@ ncpBoxDRTO  <- CBData%>%
   scale_fill_manual(values = "#56B3EF") +
   labs(x = "Survey Year", y = expression(atop("Net Carbonate Production", "[" * kg ~ m^-2 ~ yr^-1 * "]")), fill = "Reef")+
   #scale_y_continuous(limits = c(-2, 12), breaks = seq(-2, 12, 2), expand = c(0, 0))+
-  theme_classic(base_size = 25)+
+  theme_classic(base_size = 20)+
   theme(legend.position = "none")
 ncpBoxDRTO
 ggsave("ncpBoxDRTO.png", plot = ncpBoxDRTO, width = 16, height = 5.2, units = "in", dpi = 300)
@@ -1028,7 +1787,7 @@ gcpBoxDRTO <- CBData%>%
   ggplot(., aes(x=surveyYear, y = GCP, fill = Reef))+
   geom_boxplot()+
   scale_fill_manual(values = "#41B6C4") +
-  labs(x = "Survey Year", y = expression(atop("Net Carbonate Production", "[" * kg ~ m^-2 ~ yr^-1 * "]")), fill = "Reef")+
+  labs(x = "Survey Year", y = expression(atop("Gross Carbonate Production", "[" * kg ~ m^-2 ~ yr^-1 * "]")), fill = "Reef")+
   #scale_y_continuous(limits = c(0, 10), breaks = seq(0, 14, 2), expand = c(0, 0))+
   theme_classic()
 gcpBoxDRTO
@@ -1258,6 +2017,9 @@ cld(postHocSqrtdrtocoral)
 
 ```
 
+### 3.4 Flower Garden Banks Data
+
+
 
 ```{r, fig.width=8, fig.height=3}
 ##### FGB
@@ -1271,7 +2033,7 @@ ncpBoxFGB  <- CBData%>%
   scale_fill_manual(values = "#56B3EF" ) +
   labs(x = "Survey Year", y = expression(atop("Net Carbonate Production", "[" * kg ~ m^-2 ~ yr^-1 * "]")), fill = "Reef")+
   #scale_y_continuous(limits = c(-2, 12), breaks = seq(-2, 12, 2), expand = c(0, 0))+
-  theme_classic(base_size = 25)+
+  theme_classic(base_size = 20)+
   theme(legend.position = "none")
 ncpBoxFGB
 ggsave("ncpBoxFGB.png", plot = ncpBoxFGB, width = 17, height = 5.2, units = "in", dpi = 300)
@@ -1296,7 +2058,7 @@ coralCoverBoxFGB <- CBData%>%
   scale_fill_manual(values = "#00b159") +
   labs(x = "Survey Year", y = "Coral Percent Cover", fill = "Reef")+
   #scale_y_continuous(limits = c(0.5, 2), breaks = seq(0.5, 2, 0.5), expand = c(0, 0))+
-  theme_classic(base_size = 25)+
+  theme_classic(base_size = 20)+
   theme(legend.position = "none")
 coralCoverBoxFGB
 ggsave("coralCoverBoxFGB.png", plot = coralCoverBoxFGB, width = 16.5, height = 5.2, units = "in", dpi = 300)
@@ -1312,108 +2074,5 @@ ggsave("coralCoverBoxFGB.png", plot = coralCoverBoxFGB, width = 16.5, height = 5
 
 ```
 
-```{r}
-# Two-panel plot: SST vs benthic temperature over time, plus their difference
-#
-# Assumes FGBcombinedC has:
-#   date      : date/datetime column
-#   SST       : sea surface temperature
-#   temp_day  : benthic temperature (may have missing values)
 
-library(dplyr)
-library(ggplot2)
-library(patchwork)
-
-# --- Prep -------------------------------------------------------------
-df <- FGBcombinedC %>%
-  mutate(date = as.Date(date)) %>%
-  arrange(date) %>%
-  mutate(diff = SST - temp_day)
-
-df <- DRTOcombinedC %>%
-  mutate(date = as.Date(date)) %>%
-  arrange(date) %>%
-  mutate(diff = SST - temp_day)
-
-df <- CheecacombinedC %>%
-  mutate(date = as.Date(date)) %>%
-  arrange(date) %>%
-  mutate(diff = SST - temp_day)
-
-# Identify contiguous stretches where temp_day is missing, to shade them
-missing_flag <- is.na(df$temp_day)
-gap_spans <- list()
-start_date <- NA
-
-for (i in seq_along(missing_flag)) {
-  if (missing_flag[i] && is.na(start_date)) {
-    start_date <- df$date[i]
-  } else if (!missing_flag[i] && !is.na(start_date)) {
-    gap_spans[[length(gap_spans) + 1]] <- c(start_date, df$date[i - 1])
-    start_date <- NA
-  }
-}
-if (!is.na(start_date)) {
-  gap_spans[[length(gap_spans) + 1]] <- c(start_date, df$date[nrow(df)])
-}
-
-gap_df <- if (length(gap_spans) > 0) {
-  do.call(rbind, lapply(gap_spans, function(g) {
-    data.frame(xmin = g[1], xmax = g[2])
-  })) %>%
-    mutate(xmin = as.Date(xmin, origin = "1970-01-01"),
-           xmax = as.Date(xmax, origin = "1970-01-01"))
-} else {
-  data.frame(xmin = as.Date(character()), xmax = as.Date(character()))
-}
-
-# --- Panel 1: overlaid time series -------------------------------------
-p1 <- ggplot(df, aes(x = date)) +
-  { if (nrow(gap_df) > 0)
-      geom_rect(data = gap_df, inherit.aes = FALSE,
-                aes(xmin = xmin, xmax = xmax, ymin = -Inf, ymax = Inf),
-                fill = "grey85", alpha = 0.6) } +
-  geom_line(aes(y = SST, color = "SST"), linewidth = 0.6) +
-  geom_line(aes(y = temp_day, color = "Benthic"), linewidth = 0.6) +
-  scale_color_manual(name = NULL,
-                      values = c("SST" = "#2a78d6", "Benthic" = "#eda100")) +
-  scale_x_date(date_breaks = "1 year", date_labels = "%Y",
-               expand = expansion(mult = c(0.01, 0.01))) +
-  labs(y = "Temperature (\u00b0C)", x = NULL) +
-  theme_minimal(base_size = 12) +
-  theme(plot.title = element_text(hjust = 0.5))+
-  theme(legend.position = "top",
-        panel.grid.minor = element_blank(),
-        axis.text.x = element_blank(),   # optional: hide top panel's x labels since p2 shows them
-        axis.ticks.x = element_blank())
-
-# --- Panel 2: difference (SST - benthic), diverging colors --------------
-p2 <- ggplot(df, aes(x = date, y = diff)) +
-  { if (nrow(gap_df) > 0)
-      geom_rect(data = gap_df, inherit.aes = FALSE,
-                aes(xmin = xmin, xmax = xmax, ymin = -Inf, ymax = Inf),
-                fill = "grey85", alpha = 0.6) } +
-  geom_col(aes(fill = diff >= 0), width = 1, na.rm = TRUE) +
-  scale_fill_manual(values = c("TRUE" = "#e34948", "FALSE" = "#2a78d6"), guide = "none") +
-  geom_hline(yintercept = 0, color = "grey40", linewidth = 0.3) +
-   scale_x_date(date_breaks = "1 year", date_labels = "%Y",
-               expand = expansion(mult = c(0.01, 0.01))) +
-  labs(y = "SST \u2212 Benthic (\u00b0C)", x = "Date") +
-  theme_minimal(base_size = 12) +
-  theme(panel.grid.minor = element_blank())
-
-# --- Combine and save ----------------------------------------------------
-combined <- (p1 / p2) + plot_layout(heights = c(2, 1)) +
-  plot_annotation(title = "Cheeca Rocks SST vs benthic temperature",
-                   theme = theme(plot.title = element_text(hjust = 0.6)))
-combined <- combined & theme(
-  text = element_text(size = 16),
-  axis.title = element_text(size = 11),
-  axis.text = element_text(size = 12),
-  plot.title = element_text(size = 16, hjust = 0.6)
-)
-combined
-
-ggsave("Cheecasst_vs_benthic.png", combined, width = 12, height = 6, dpi = 300)
-```
 
